@@ -34,10 +34,10 @@ class PdfViewerScreen extends ConsumerStatefulWidget {
 
 class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
   late final PdfViewerController _pdfController;
+  PdfDocument? _document;
   int _currentPage = 1;
   int _totalPages = 0;
   bool _isDocumentLoaded = false;
-  String? _errorMessage;
   bool _isAutoSaving = false;
   PageContentType _currentPageType = PageContentType.scannedRaster;
 
@@ -86,8 +86,8 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
       );
 
       // فحص نوع محتوى الصفحة في الخلفية
-      if (_pdfController.isReady && pageNumber <= _pdfController.pages.length) {
-        final page = _pdfController.pages[pageNumber - 1];
+      if (_document != null && pageNumber >= 1 && pageNumber <= _document!.pages.length) {
+        final page = _document!.pages[pageNumber - 1];
         final type = await PageTypeDetector.detectPageType(
           documentPath: widget.filePath,
           page: page,
@@ -205,33 +205,31 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
               initialPageNumber: widget.initialPage,
               params: PdfViewerParams(
                 enableTextSelection: !annotState.isDrawingActive,
-                layoutPages: (pages, params) {
-                  final height = pages.fold<double>(0.0, (prev, page) => prev + page.height + 12);
-                  final maxWidth = pages.fold<double>(0.0, (prev, page) => page.width > prev ? page.width : prev);
-                  return PdfPageLayout(
-                    pageLayouts: pages.map((page) => Rect.fromLTWH(0, 0, page.width, page.height)).toList(),
-                    documentSize: Size(maxWidth, height),
-                  );
-                },
                 // دمج طبقة الـ AnnotationOverlay فوق كل صفحة بكسلياً
-                pageOverlayBuilder: (context, pageRect, page) {
-                  return AnnotationOverlay(
-                    pageNumber: page.pageNumber,
-                    pageSizeOnScreen: pageRect.size,
-                    originalPdfPageSize: Size(page.width, page.height),
-                    onAnnotationCommitted: _autoSaveAnnotations,
-                  );
+                pageOverlaysBuilder: (context, pageRect, page) {
+                  return [
+                    Positioned.fill(
+                      child: AnnotationOverlay(
+                        pageNumber: page.pageNumber,
+                        pageSizeOnScreen: pageRect.size,
+                        originalPdfPageSize: Size(page.width, page.height),
+                        onAnnotationCommitted: _autoSaveAnnotations,
+                      ),
+                    ),
+                  ];
                 },
-                onDocumentLoaded: (document) async {
+                onViewerReady: (document, controller) async {
                   setState(() {
+                    _document = document;
                     _totalPages = document.pages.length;
                     _isDocumentLoaded = true;
                   });
 
                   if (document.pages.isNotEmpty) {
+                    final initialIdx = (widget.initialPage - 1).clamp(0, document.pages.length - 1);
                     final type = await PageTypeDetector.detectPageType(
                       documentPath: widget.filePath,
-                      page: document.pages.first,
+                      page: document.pages[initialIdx],
                     );
                     if (mounted) {
                       setState(() => _currentPageType = type);
