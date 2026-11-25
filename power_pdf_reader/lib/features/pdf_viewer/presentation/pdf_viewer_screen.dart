@@ -1,11 +1,17 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pdfrx/pdfrx.dart';
 import '../../../core/services/recent_files_service.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../annotations/domain/models/pdf_annotation.dart';
+import '../../annotations/presentation/controllers/annotation_controller.dart';
+import '../../annotations/presentation/widgets/annotation_overlay.dart';
+import '../../annotations/presentation/widgets/blend_mode_selector_dialog.dart';
+import '../../annotations/data/pdf_incremental_saver.dart';
 
-/// شاشة عارض الـ PDF المعتمدة على محرك Google PDFium فائق السرعة عبر حزمة `pdfrx`
-class PdfViewerScreen extends StatefulWidget {
+/// شاشة عارض الـ PDF مع محرك التظليل المستطيل وأوضاع المزج والحفظ التلقائي
+class PdfViewerScreen extends ConsumerStatefulWidget {
   final String filePath;
   final String fileName;
   final int initialPage;
@@ -18,15 +24,16 @@ class PdfViewerScreen extends StatefulWidget {
   });
 
   @override
-  State<PdfViewerScreen> createState() => _PdfViewerScreenState();
+  ConsumerState<PdfViewerScreen> createState() => _PdfViewerScreenState();
 }
 
-class _PdfViewerScreenState extends State<PdfViewerScreen> {
+class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
   late final PdfViewerController _pdfController;
   int _currentPage = 1;
   int _totalPages = 0;
   bool _isDocumentLoaded = false;
   String? _errorMessage;
+  bool _isAutoSaving = false;
 
   @override
   void initState() {
@@ -37,11 +44,28 @@ class _PdfViewerScreenState extends State<PdfViewerScreen> {
 
   @override
   void dispose() {
+    _autoSaveAnnotations();
     _pdfController.dispose();
     super.dispose();
   }
 
-  /// تحديث رقم الصفحة الأخيرة في قاعدة البيانات عند تقليب الصفحات
+  /// تنفيذ الحفظ التلقائي التراكمي في الملف الأصلي
+  Future<void> _autoSaveAnnotations() async {
+    final annotations = ref.read(annotationProvider).annotations;
+    if (annotations.isEmpty) return;
+
+    if (mounted) setState(() => _isAutoSaving = true);
+
+    await PdfIncrementalSaver.saveIncrementalAnnotations(
+      filePath: widget.filePath,
+      newAnnotations: annotations,
+    );
+
+    if (mounted) {
+      setState(() => _isAutoSaving = false);
+    }
+  }
+
   void _onPageChanged(int? pageNumber) {
     if (pageNumber != null && pageNumber != _currentPage) {
       setState(() => _currentPage = pageNumber);
@@ -57,6 +81,8 @@ class _PdfViewerScreenState extends State<PdfViewerScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final annotState = ref.watch(annotationProvider);
+    final annotNotifier = ref.read(annotationProvider.notifier);
     final file = File(widget.filePath);
 
     if (!file.existsSync()) {
@@ -99,10 +125,37 @@ class _PdfViewerScreenState extends State<PdfViewerScreen> {
           ],
         ),
         actions: [
-          // عداد الصفحات السريع
+          // مؤشر الحفظ التلقائي
+          if (_isAutoSaving)
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 8),
+              child: Center(
+                child: SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2, color: AppTheme.accentAmber),
+                ),
+              ),
+            ),
+
+          // زر التراجع (Undo)
+          IconButton(
+            icon: const Icon(Icons.undo_rounded),
+            tooltip: 'تراجع',
+            onPressed: annotState.annotations.isNotEmpty ? annotNotifier.undo : null,
+          ),
+
+          // زر التقدم (Redo)
+          IconButton(
+            icon: const Icon(Icons.redo_rounded),
+            tooltip: 'إعادة',
+            onPressed: annotState.undoStack.isNotEmpty ? annotNotifier.redo : null,
+          ),
+
+          // عداد الصفحات
           if (_isDocumentLoaded)
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
+              padding: const EdgeInsets.symmetric(horizontal: 10),
               child: Center(
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
@@ -121,22 +174,28 @@ class _PdfViewerScreenState extends State<PdfViewerScreen> {
       ),
       body: Stack(
         children: [
-          // عارض الـ PDF الأصلي بمحرك Google PDFium عالي الأداء
+          // عارض الـ PDF مع طبقة الرسم التفاعلية فوق كل صفحة
           PdfViewer.file(
             widget.filePath,
             controller: _pdfController,
             params: PdfViewerParams(
-              // البدء من الصفحة الأخيرة التي وقف عندها القارئ
               pageNumber: widget.initialPage,
-              // تمكين الرندر فائق النعومة
-              enableTextSelection: true,
+              enableTextSelection: !annotState.isDrawingActive,
               layoutPages: (pages, params) {
-                // تصفح رأسي مستمر فائق السلاسة (Continuous Vertical Scroll)
                 final height = pages.fold<double>(0.0, (prev, page) => prev + page.height + 12);
                 final maxWidth = pages.fold<double>(0.0, (prev, page) => page.width > prev ? page.width : prev);
                 return PdfPageLayout(
                   pageLayouts: pages.map((page) => Rect.fromLTWH(0, 0, page.width, page.height)).toList(),
                   documentSize: Size(maxWidth, height),
+                );
+              },
+              // دمج طبقة الـ AnnotationOverlay فوق كل صفحة بكسلياً
+              pageOverlayBuilder: (context, pageRect, page) {
+                return AnnotationOverlay(
+                  pageNumber: page.pageNumber,
+                  pageSizeOnScreen: pageRect.size,
+                  originalPdfPageSize: Size(page.width, page.height),
+                  onAnnotationCommitted: _autoSaveAnnotations,
                 );
               },
               onDocumentLoaded: (document) {
@@ -146,43 +205,146 @@ class _PdfViewerScreenState extends State<PdfViewerScreen> {
                 });
               },
               onPageChanged: _onPageChanged,
-              onViewerReady: (document, controller) {
-                // جاهزية العارض
-              },
             ),
           ),
 
-          // مؤشر التحميل الأولي الخفيف
-          if (!_isDocumentLoaded && _errorMessage == null)
-            const Center(
-              child: CircularProgressIndicator(),
-            ),
+          // شريط أدوات الرسم وأوضاع المزج العائم في أسفل الشاشة
+          Positioned(
+            left: 20,
+            right: 20,
+            bottom: 24,
+            child: _buildAnnotationToolbar(context, annotState, annotNotifier),
+          ),
+        ],
+      ),
+    );
+  }
 
-          // رسالة الخطأ في حال تعذر فتح المستند
-          if (_errorMessage != null)
-            Center(
-              child: Container(
-                padding: const EdgeInsets.all(20),
-                margin: const EdgeInsets.all(20),
-                decoration: BoxDecoration(
-                  color: AppTheme.darkSurface,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: Colors.red.withOpacity(0.4)),
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.warning_amber_rounded, size: 48, color: Colors.redAccent),
-                    const SizedBox(height: 12),
-                    Text(
-                      _errorMessage!,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(fontSize: 14),
+  /// بناء شريط أدوات التظليل وأوضاع المزج (Phase 2 Toolbar)
+  Widget _buildAnnotationToolbar(
+    BuildContext context,
+    AnnotationState state,
+    AnnotationNotifier notifier,
+  ) {
+    const highlightColors = [
+      Color(0xFFFFEB3B), // أصفر نيون
+      Color(0xFF00E676), // أخضر زمردي
+      Color(0xFF00E5FF), // سماوي ساطع
+      Color(0xFFFF5252), // مرجاني
+      Color(0xFFE040FB), // بنفسجي
+    ];
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      decoration: BoxDecoration(
+        color: AppTheme.paletteGray.withOpacity(0.95),
+        borderRadius: BorderRadius.circular(20),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.4),
+            blurRadius: 16,
+            offset: const Offset(0, 6),
+          ),
+        ],
+        border: Border.all(color: Colors.white.withOpacity(0.1)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+        children: [
+          // أداة اليد / التصفح العادي
+          IconButton(
+            icon: Icon(
+              Icons.pan_tool_outlined,
+              color: !state.isDrawingActive ? AppTheme.accentBlue : Colors.white70,
+            ),
+            tooltip: 'تصفح وتكبير حر',
+            onPressed: () => notifier.selectTool(null),
+          ),
+
+          // أداة التظليل المستطيل (The Rectangular Highlighter)
+          IconButton(
+            icon: Icon(
+              Icons.highlight_alt_rounded,
+              color: state.activeTool == AnnotationType.highlightRect
+                  ? AppTheme.accentAmber
+                  : Colors.white70,
+            ),
+            tooltip: 'تظليل مستطيل (Highlighter)',
+            onPressed: () => notifier.selectTool(AnnotationType.highlightRect),
+          ),
+
+          // أداة الصندوق / المربع الهندسي (Box Tool)
+          IconButton(
+            icon: Icon(
+              Icons.crop_square_rounded,
+              color: state.activeTool == AnnotationType.boxShape
+                  ? AppTheme.accentBlue
+                  : Colors.white70,
+            ),
+            tooltip: 'إضافة صندوق (Box)',
+            onPressed: () => notifier.selectTool(AnnotationType.boxShape),
+          ),
+
+          const VerticalDivider(width: 16, color: Colors.white24, indent: 8, endIndent: 8),
+
+          // زر اختيار وضع المزج (Blend Mode Selector Button)
+          InkWell(
+            onTap: () async {
+              final newMode = await BlendModeSelectorDialog.show(
+                context,
+                currentMode: state.activeBlendMode,
+              );
+              if (newMode != null) {
+                notifier.setBlendMode(newMode);
+              }
+            },
+            borderRadius: BorderRadius.circular(10),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: Colors.black.withOpacity(0.25),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: Colors.white.withOpacity(0.1)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.layers_rounded, size: 16, color: AppTheme.accentAmber),
+                  const SizedBox(width: 6),
+                  Text(
+                    state.activeBlendMode.name.toUpperCase(),
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white,
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
+          ),
+
+          const VerticalDivider(width: 16, color: Colors.white24, indent: 8, endIndent: 8),
+
+          // لوحة اختيار الألوان السريعة للتظليل
+          ...highlightColors.map((color) {
+            final isSelected = state.activeColor.value == color.value;
+            return GestureDetector(
+              onTap: () => notifier.setColor(color),
+              child: Container(
+                margin: const EdgeInsets.symmetric(horizontal: 4),
+                width: 22,
+                height: 22,
+                decoration: BoxDecoration(
+                  color: color,
+                  shape: BoxShape.circle,
+                  border: isSelected
+                      ? Border.all(color: Colors.white, width: 2.5)
+                      : Border.all(color: Colors.black26, width: 1),
+                ),
+              ),
+            );
+          }),
         ],
       ),
     );
