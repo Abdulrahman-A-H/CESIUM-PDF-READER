@@ -1,0 +1,37 @@
+name: power_pdf_reader
+description: "Professional PDF Reader for Android combining Xodo speed, PDF-XChange blend modes, and Apple-like inking."
+publish_to: "none"
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.2.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # Native High-Performance PDF Engine (PDFium via C++ FFI)
+  pdfrx: ^1.1.25
+
+  # Reactive State Management
+  flutter_riverpod: ^2.6.1
+
+  # Android Storage, Permissions & File Operations
+  permission_handler: ^11.3.1
+  file_picker: ^8.1.4
+  path_provider: ^2.1.5
+  path: ^1.9.0
+
+  # Local Persistence for Recent Files & App Settings
+  shared_preferences: ^2.3.3
+
+  # UI Utilities & Icons
+  intl: ^0.19.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
