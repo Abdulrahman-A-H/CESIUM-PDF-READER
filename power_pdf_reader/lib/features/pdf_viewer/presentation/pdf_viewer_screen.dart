@@ -52,7 +52,6 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
   void dispose() {
     _autoSaveAnnotations();
     PageTypeDetector.clearCache(widget.filePath);
-    _pdfController.dispose();
     super.dispose();
   }
 
@@ -203,8 +202,8 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
             child: PdfViewer.file(
               widget.filePath,
               controller: _pdfController,
+              initialPageNumber: widget.initialPage,
               params: PdfViewerParams(
-                pageNumber: widget.initialPage,
                 enableTextSelection: !annotState.isDrawingActive,
                 layoutPages: (pages, params) {
                   final height = pages.fold<double>(0.0, (prev, page) => prev + page.height + 12);
@@ -250,7 +249,7 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
             totalPages: _totalPages,
             onJumpToPage: (page) {
               if (_pdfController.isReady) {
-                _pdfController.jumpToPage(page);
+                _pdfController.goToPage(pageNumber: page);
               }
             },
           ),

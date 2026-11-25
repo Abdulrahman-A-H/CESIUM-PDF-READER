@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
-import '../../annotations/domain/models/pdf_annotation.dart';
-import '../domain/tool_color_presets.dart';
+import 'package:power_pdf_reader/features/annotations/domain/models/pdf_annotation.dart';
+import 'package:power_pdf_reader/features/palette/domain/tool_color_presets.dart';
 
 /// ويدجت اختيار الألوان السريعة المخصص وعجلة الألوان
 class ColorPalettePicker extends StatelessWidget {

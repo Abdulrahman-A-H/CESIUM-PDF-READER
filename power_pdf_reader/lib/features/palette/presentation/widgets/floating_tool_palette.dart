@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../../annotations/domain/models/pdf_annotation.dart';
-import '../../annotations/presentation/controllers/annotation_controller.dart';
-import '../../annotations/presentation/widgets/blend_mode_selector_dialog.dart';
+import 'package:power_pdf_reader/features/annotations/domain/models/pdf_annotation.dart';
+import 'package:power_pdf_reader/features/annotations/presentation/controllers/annotation_controller.dart';
+import 'package:power_pdf_reader/features/annotations/presentation/widgets/blend_mode_selector_dialog.dart';
 import 'animated_tool_item.dart';
 import 'color_palette_picker.dart';
 
