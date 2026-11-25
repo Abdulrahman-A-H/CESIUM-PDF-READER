@@ -1,57 +1,84 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../domain/models/pdf_annotation.dart';
+import '../../../drawing_engine/domain/models/brush_type.dart';
+import '../../../drawing_engine/domain/models/ink_point.dart';
 
-/// حالة نظام الإضافات والتعليقات الحالية
+/// حالة نظام الإضافات والرسم الحبري الحالي
 class AnnotationState {
   final AnnotationType? activeTool;
+  final BrushType activeBrush;
   final Color activeColor;
   final double activeOpacity;
   final AnnotationBlendMode activeBlendMode;
+  final double strokeSizeMultiplier;
   final List<PdfAnnotation> annotations;
-  final List<PdfAnnotation> undoStack;
+  final List<InkStroke> inkStrokes;
+  final List<dynamic> undoStack; // يحمل كائنات PdfAnnotation أو InkStroke بالتسلسل
 
   const AnnotationState({
     this.activeTool,
-    this.activeColor = const Color(0xFFFFEB3B), // أصفر نيون افتراضي للتظليل
-    this.activeOpacity = 0.55,
+    this.activeBrush = BrushType.fountainPen,
+    this.activeColor = const Color(0xFFFFEB3B), // أصفر نيون افتراضي
+    this.activeOpacity = 1.0,
     this.activeBlendMode = AnnotationBlendMode.multiply,
+    this.strokeSizeMultiplier = 1.0,
     this.annotations = const [],
+    this.inkStrokes = const [],
     this.undoStack = const [],
   });
 
   bool get isDrawingActive => activeTool != null;
+  bool get isInkDrawingActive =>
+      activeTool == AnnotationType.fountainPen ||
+      activeTool == AnnotationType.pencil ||
+      activeTool == AnnotationType.ballpoint ||
+      activeTool == AnnotationType.chiselHighlighter ||
+      activeTool == AnnotationType.eraser;
 
   AnnotationState copyWith({
     AnnotationType? activeTool,
     bool clearActiveTool = false,
+    BrushType? activeBrush,
     Color? activeColor,
     double? activeOpacity,
     AnnotationBlendMode? activeBlendMode,
+    double? strokeSizeMultiplier,
     List<PdfAnnotation>? annotations,
-    List<PdfAnnotation>? undoStack,
+    List<InkStroke>? inkStrokes,
+    List<dynamic>? undoStack,
   }) {
     return AnnotationState(
       activeTool: clearActiveTool ? null : (activeTool ?? this.activeTool),
+      activeBrush: activeBrush ?? this.activeBrush,
       activeColor: activeColor ?? this.activeColor,
       activeOpacity: activeOpacity ?? this.activeOpacity,
       activeBlendMode: activeBlendMode ?? this.activeBlendMode,
+      strokeSizeMultiplier: strokeSizeMultiplier ?? this.strokeSizeMultiplier,
       annotations: annotations ?? this.annotations,
+      inkStrokes: inkStrokes ?? this.inkStrokes,
       undoStack: undoStack ?? this.undoStack,
     );
   }
 }
 
-/// متحكم إدارة الإضافات مع سجل التراجع والتقدم اللانهائي (Undo / Redo)
+/// متحكم إدارة الإضافات والفرش والرسم بالقلم الرقمي
 class AnnotationNotifier extends StateNotifier<AnnotationState> {
   AnnotationNotifier() : super(const AnnotationState());
 
   void selectTool(AnnotationType? tool) {
     if (state.activeTool == tool) {
-      // إلغاء تفعيل الأداة عند النقر عليها مرة أخرى للرجوع لوضع التصفح العادي
       state = state.copyWith(clearActiveTool: true);
     } else {
-      state = state.copyWith(activeTool: tool);
+      // مزامنة الفرشاة النشطة بحسب الأداة المختارة
+      BrushType brush = state.activeBrush;
+      if (tool == AnnotationType.fountainPen) brush = BrushType.fountainPen;
+      if (tool == AnnotationType.pencil) brush = BrushType.pencil;
+      if (tool == AnnotationType.ballpoint) brush = BrushType.ballpoint;
+      if (tool == AnnotationType.chiselHighlighter) brush = BrushType.chiselHighlighter;
+      if (tool == AnnotationType.eraser) brush = BrushType.eraser;
+
+      state = state.copyWith(activeTool: tool, activeBrush: brush);
     }
   }
 
@@ -67,48 +94,89 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     state = state.copyWith(activeOpacity: opacity);
   }
 
-  /// إضافة تعليق أو شكل جديد وحفظه في السجل
+  void setStrokeSizeMultiplier(double multiplier) {
+    state = state.copyWith(strokeSizeMultiplier: multiplier);
+  }
+
+  /// إضافة تعليق أو شكل هندسي جديد
   void addAnnotation(PdfAnnotation annotation) {
     final updatedList = [...state.annotations, annotation];
-    // عند إضافة عنصر جديد، يتم مسح سجل التقدم (Redo stack)
     state = state.copyWith(
       annotations: updatedList,
       undoStack: [],
     );
   }
 
-  /// التراجع عن آخر إضافة (Undo)
-  void undo() {
-    if (state.annotations.isEmpty) return;
-
-    final lastAnnotation = state.annotations.last;
-    final updatedList = state.annotations.sublist(0, state.annotations.length - 1);
-    final updatedUndoStack = [...state.undoStack, lastAnnotation];
-
+  /// إضافة ضربة حبر جديدة من القلم الرقمي
+  void addInkStroke(InkStroke stroke) {
+    final updatedList = [...state.inkStrokes, stroke];
     state = state.copyWith(
-      annotations: updatedList,
-      undoStack: updatedUndoStack,
+      inkStrokes: updatedList,
+      undoStack: [],
     );
   }
 
-  /// إعادة آخر إضافة تم التراجع عنها (Redo)
+  /// تشغيل الممحاة لحذف أي ضربة حبر تتقاطع مع نقطة اللمس
+  bool eraseAtPoint(Offset point, int pageNumber) {
+    final originalCount = state.inkStrokes.length;
+    final remainingStrokes = state.inkStrokes.where((stroke) {
+      if (stroke.pageNumber != pageNumber) return true;
+      return !stroke.intersectsWithPoint(point, 18.0);
+    }).toList();
+
+    if (remainingStrokes.length != originalCount) {
+      state = state.copyWith(inkStrokes: remainingStrokes);
+      return true;
+    }
+    return false;
+  }
+
+  /// التراجع عن آخر عنصر (Undo)
+  void undo() {
+    if (state.inkStrokes.isNotEmpty) {
+      final lastStroke = state.inkStrokes.last;
+      final updatedList = state.inkStrokes.sublist(0, state.inkStrokes.length - 1);
+      state = state.copyWith(
+        inkStrokes: updatedList,
+        undoStack: [...state.undoStack, lastStroke],
+      );
+    } else if (state.annotations.isNotEmpty) {
+      final lastAnnot = state.annotations.last;
+      final updatedList = state.annotations.sublist(0, state.annotations.length - 1);
+      state = state.copyWith(
+        annotations: updatedList,
+        undoStack: [...state.undoStack, lastAnnot],
+      );
+    }
+  }
+
+  /// إعادة آخر عنصر تم التراجع عنه (Redo)
   void redo() {
     if (state.undoStack.isEmpty) return;
 
-    final restoredAnnotation = state.undoStack.last;
-    final updatedUndoStack = state.undoStack.sublist(0, state.undoStack.length - 1);
-    final updatedList = [...state.annotations, restoredAnnotation];
+    final item = state.undoStack.last;
+    final updatedUndo = state.undoStack.sublist(0, state.undoStack.length - 1);
 
-    state = state.copyWith(
-      annotations: updatedList,
-      undoStack: updatedUndoStack,
-    );
+    if (item is InkStroke) {
+      state = state.copyWith(
+        inkStrokes: [...state.inkStrokes, item],
+        undoStack: updatedUndo,
+      );
+    } else if (item is PdfAnnotation) {
+      state = state.copyWith(
+        annotations: [...state.annotations, item],
+        undoStack: updatedUndo,
+      );
+    }
   }
 
-  /// تصفية إضافات صفحة معينة
   void clearPage(int pageNumber) {
-    final filtered = state.annotations.where((a) => a.pageNumber != pageNumber).toList();
-    state = state.copyWith(annotations: filtered);
+    final filteredAnnots = state.annotations.where((a) => a.pageNumber != pageNumber).toList();
+    final filteredStrokes = state.inkStrokes.where((s) => s.pageNumber != pageNumber).toList();
+    state = state.copyWith(
+      annotations: filteredAnnots,
+      inkStrokes: filteredStrokes,
+    );
   }
 }
 

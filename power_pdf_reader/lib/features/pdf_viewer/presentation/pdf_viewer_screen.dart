@@ -15,6 +15,7 @@ import '../../dark_mode/presentation/controllers/dark_mode_controller.dart';
 import '../../dark_mode/presentation/widgets/dark_mode_dialog.dart';
 
 /// شاشة عارض الـ PDF مع محرك التظليل المستطيل وأوضاع المزج والحفظ التلقائي والوضع الداكن الذكي
+/// ومحرك الأقلام الرقمية وحساسية الضغط ورفض راحة اليد (Apple-like Inking)
 class PdfViewerScreen extends ConsumerStatefulWidget {
   final String filePath;
   final String fileName;
@@ -57,14 +58,15 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
 
   /// تنفيذ الحفظ التلقائي التراكمي في الملف الأصلي
   Future<void> _autoSaveAnnotations() async {
-    final annotations = ref.read(annotationProvider).annotations;
-    if (annotations.isEmpty) return;
+    final state = ref.read(annotationProvider);
+    if (state.annotations.isEmpty && state.inkStrokes.isEmpty) return;
 
     if (mounted) setState(() => _isAutoSaving = true);
 
     await PdfIncrementalSaver.saveIncrementalAnnotations(
       filePath: widget.filePath,
-      newAnnotations: annotations,
+      newAnnotations: state.annotations,
+      newInkStrokes: state.inkStrokes,
     );
 
     if (mounted) {
@@ -126,7 +128,6 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
       );
     }
 
-    // حساب الفلتر المناسب للصفحة الحالية والنمط المختار
     final activeFilter = DarkModeFilters.getFilterForPage(
       preset: darkModeState.preset,
       pageType: _currentPageType,
@@ -165,7 +166,7 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
               ),
             ),
 
-          // زر الوضع الداكن الذكي (Smart Dark Mode Button)
+          // زر الوضع الداكن الذكي
           IconButton(
             icon: Icon(
               darkModeState.isDarkModeActive ? Icons.dark_mode_rounded : Icons.dark_mode_outlined,
@@ -179,7 +180,9 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
           IconButton(
             icon: const Icon(Icons.undo_rounded),
             tooltip: 'تراجع',
-            onPressed: annotState.annotations.isNotEmpty ? annotNotifier.undo : null,
+            onPressed: (annotState.annotations.isNotEmpty || annotState.inkStrokes.isNotEmpty)
+                ? annotNotifier.undo
+                : null,
           ),
 
           // زر التقدم (Redo)
@@ -211,7 +214,7 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
       ),
       body: Stack(
         children: [
-          // عارض الـ PDF مع تغليف الرندر بالفلتر المناسب عند تفعيل الوضع الداكن
+          // عارض الـ PDF مع طبقة الرسم التفاعلية فوق كل صفحة
           ColorFiltered(
             colorFilter: activeFilter ?? const ColorFilter.mode(Colors.transparent, BlendMode.dst),
             child: PdfViewer.file(
@@ -243,7 +246,6 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
                     _isDocumentLoaded = true;
                   });
 
-                  // فحص نوع الصفحة الأولى فور فتح المستند
                   if (document.pages.isNotEmpty) {
                     final type = await PageTypeDetector.detectPageType(
                       documentPath: widget.filePath,
@@ -259,10 +261,10 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
             ),
           ),
 
-          // شريط أدوات الرسم وأوضاع المزج العائم في أسفل الشاشة
+          // شريط أدوات الرسم والفرش وأوضاع المزج العائم في أسفل الشاشة
           Positioned(
-            left: 20,
-            right: 20,
+            left: 12,
+            right: 12,
             bottom: 24,
             child: _buildAnnotationToolbar(context, annotState, annotNotifier),
           ),
@@ -271,7 +273,7 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
     );
   }
 
-  /// بناء شريط أدوات التظليل وأوضاع المزج (Phase 2 Toolbar)
+  /// بناء شريط أدوات الفرش والأشكال وأوضاع المزج
   Widget _buildAnnotationToolbar(
     BuildContext context,
     AnnotationState state,
@@ -283,120 +285,159 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
       Color(0xFF00E5FF), // سماوي ساطع
       Color(0xFFFF5252), // مرجاني
       Color(0xFFE040FB), // بنفسجي
+      Colors.white,      // أبيض
     ];
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
-        color: AppTheme.paletteGray.withOpacity(0.95),
-        borderRadius: BorderRadius.circular(20),
+        color: AppTheme.paletteGray.withOpacity(0.96),
+        borderRadius: BorderRadius.circular(22),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.4),
-            blurRadius: 16,
+            color: Colors.black.withOpacity(0.45),
+            blurRadius: 18,
             offset: const Offset(0, 6),
           ),
         ],
-        border: Border.all(color: Colors.white.withOpacity(0.1)),
+        border: Border.all(color: Colors.white.withOpacity(0.12)),
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-        children: [
-          // أداة اليد / التصفح العادي
-          IconButton(
-            icon: Icon(
-              Icons.pan_tool_outlined,
-              color: !state.isDrawingActive ? AppTheme.accentBlue : Colors.white70,
-            ),
-            tooltip: 'تصفح وتكبير حر',
-            onPressed: () => notifier.selectTool(null),
-          ),
-
-          // أداة التظليل المستطيل (The Rectangular Highlighter)
-          IconButton(
-            icon: Icon(
-              Icons.highlight_alt_rounded,
-              color: state.activeTool == AnnotationType.highlightRect
-                  ? AppTheme.accentAmber
-                  : Colors.white70,
-            ),
-            tooltip: 'تظليل مستطيل (Highlighter)',
-            onPressed: () => notifier.selectTool(AnnotationType.highlightRect),
-          ),
-
-          // أداة الصندوق / المربع الهندسي (Box Tool)
-          IconButton(
-            icon: Icon(
-              Icons.crop_square_rounded,
-              color: state.activeTool == AnnotationType.boxShape
-                  ? AppTheme.accentBlue
-                  : Colors.white70,
-            ),
-            tooltip: 'إضافة صندوق (Box)',
-            onPressed: () => notifier.selectTool(AnnotationType.boxShape),
-          ),
-
-          const VerticalDivider(width: 16, color: Colors.white24, indent: 8, endIndent: 8),
-
-          // زر اختيار وضع المزج (Blend Mode Selector Button)
-          InkWell(
-            onTap: () async {
-              final newMode = await BlendModeSelectorDialog.show(
-                context,
-                currentMode: state.activeBlendMode,
-              );
-              if (newMode != null) {
-                notifier.setBlendMode(newMode);
-              }
-            },
-            borderRadius: BorderRadius.circular(10),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                color: Colors.black.withOpacity(0.25),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: Colors.white.withOpacity(0.1)),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // أداة اليد / التصفح العادي
+            IconButton(
+              icon: Icon(
+                Icons.pan_tool_outlined,
+                color: !state.isDrawingActive ? AppTheme.accentBlue : Colors.white70,
+                size: 22,
               ),
-              child: Row(
-                children: [
-                  const Icon(Icons.layers_rounded, size: 16, color: AppTheme.accentAmber),
-                  const SizedBox(width: 6),
-                  Text(
-                    state.activeBlendMode.name.toUpperCase(),
-                    style: const TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.white,
-                    ),
-                  ),
-                ],
-              ),
+              tooltip: 'تصفح وتكبير حر',
+              onPressed: () => notifier.selectTool(null),
             ),
-          ),
 
-          const VerticalDivider(width: 16, color: Colors.white24, indent: 8, endIndent: 8),
+            // قلم الحبر السائل (Fountain Pen - حساسية ضغط)
+            IconButton(
+              icon: Icon(
+                Icons.edit_rounded,
+                color: state.activeTool == AnnotationType.fountainPen ? AppTheme.accentAmber : Colors.white70,
+                size: 22,
+              ),
+              tooltip: 'قلم حبر سائل (Fountain Pen)',
+              onPressed: () => notifier.selectTool(AnnotationType.fountainPen),
+            ),
 
-          // لوحة اختيار الألوان السريعة للتظليل
-          ...highlightColors.map((color) {
-            final isSelected = state.activeColor.value == color.value;
-            return GestureDetector(
-              onTap: () => notifier.setColor(color),
+            // قلم الرصاص (Pencil)
+            IconButton(
+              icon: Icon(
+                Icons.draw_rounded,
+                color: state.activeTool == AnnotationType.pencil ? AppTheme.accentAmber : Colors.white70,
+                size: 22,
+              ),
+              tooltip: 'قلم رصاص (Pencil)',
+              onPressed: () => notifier.selectTool(AnnotationType.pencil),
+            ),
+
+            // أداة التظليل المستطيل (The Rectangular Highlighter)
+            IconButton(
+              icon: Icon(
+                Icons.highlight_alt_rounded,
+                color: state.activeTool == AnnotationType.highlightRect ? AppTheme.accentAmber : Colors.white70,
+                size: 22,
+              ),
+              tooltip: 'تظليل مستطيل (Highlighter)',
+              onPressed: () => notifier.selectTool(AnnotationType.highlightRect),
+            ),
+
+            // أداة الصندوق / المربع الهندسي (Box Tool)
+            IconButton(
+              icon: Icon(
+                Icons.crop_square_rounded,
+                color: state.activeTool == AnnotationType.boxShape ? AppTheme.accentBlue : Colors.white70,
+                size: 22,
+              ),
+              tooltip: 'إضافة صندوق (Box)',
+              onPressed: () => notifier.selectTool(AnnotationType.boxShape),
+            ),
+
+            // الممحاة الذكية (Smart Eraser)
+            IconButton(
+              icon: Icon(
+                Icons.auto_fix_high_rounded,
+                color: state.activeTool == AnnotationType.eraser ? Colors.redAccent : Colors.white70,
+                size: 22,
+              ),
+              tooltip: 'ممحاة ذكية (Eraser)',
+              onPressed: () => notifier.selectTool(AnnotationType.eraser),
+            ),
+
+            const SizedBox(width: 4),
+            Container(height: 24, width: 1, color: Colors.white24),
+            const SizedBox(width: 6),
+
+            // زر اختيار وضع المزج (Blend Mode Selector Button)
+            InkWell(
+              onTap: () async {
+                final newMode = await BlendModeSelectorDialog.show(
+                  context,
+                  currentMode: state.activeBlendMode,
+                );
+                if (newMode != null) {
+                  notifier.setBlendMode(newMode);
+                }
+              },
+              borderRadius: BorderRadius.circular(10),
               child: Container(
-                margin: const EdgeInsets.symmetric(horizontal: 4),
-                width: 22,
-                height: 22,
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
                 decoration: BoxDecoration(
-                  color: color,
-                  shape: BoxShape.circle,
-                  border: isSelected
-                      ? Border.all(color: Colors.white, width: 2.5)
-                      : Border.all(color: Colors.black26, width: 1),
+                  color: Colors.black.withOpacity(0.3),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: Colors.white.withOpacity(0.1)),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.layers_rounded, size: 15, color: AppTheme.accentAmber),
+                    const SizedBox(width: 4),
+                    Text(
+                      state.activeBlendMode.name.toUpperCase(),
+                      style: const TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ],
                 ),
               ),
-            );
-          }),
-        ],
+            ),
+
+            const SizedBox(width: 6),
+            Container(height: 24, width: 1, color: Colors.white24),
+            const SizedBox(width: 6),
+
+            // لوحة اختيار الألوان السريعة
+            ...highlightColors.map((color) {
+              final isSelected = state.activeColor.value == color.value;
+              return GestureDetector(
+                onTap: () => notifier.setColor(color),
+                child: Container(
+                  margin: const EdgeInsets.symmetric(horizontal: 3),
+                  width: 20,
+                  height: 20,
+                  decoration: BoxDecoration(
+                    color: color,
+                    shape: BoxShape.circle,
+                    border: isSelected
+                        ? Border.all(color: Colors.white, width: 2.2)
+                        : Border.all(color: Colors.black26, width: 1),
+                  ),
+                ),
+              );
+            }),
+          ],
+        ),
       ),
     );
   }

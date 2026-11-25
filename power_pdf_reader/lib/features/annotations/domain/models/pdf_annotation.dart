@@ -34,12 +34,15 @@ enum AnnotationBlendMode {
   }
 }
 
-/// نوع الإضافة الهندسية
+/// نوع الإضافة الهندسية أو أداة الرسم
 enum AnnotationType {
-  highlightRect, // تظليل مستطيل
-  boxShape,      // مربع أو مستطيل هندسي
-  ellipseShape,  // دائرة أو شكل بيضاوي
-  freehandInk,   // رسم قلم حر
+  highlightRect,     // تظليل مستطيل
+  boxShape,          // مربع أو مستطيل هندسي
+  fountainPen,       // قلم الحبر السائل بحساسية الضغط
+  pencil,            // قلم الرصاص
+  ballpoint,         // قلم جاف كروي
+  chiselHighlighter, // قلم تظليل حر مشطوف
+  eraser,            // ممحاة ذكية
 }
 
 /// نموذج كائن التعليق التوضيحي للـ PDF (PDF Annotation)

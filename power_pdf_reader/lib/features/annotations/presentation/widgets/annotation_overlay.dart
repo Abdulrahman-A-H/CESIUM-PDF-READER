@@ -1,11 +1,20 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../domain/models/pdf_annotation.dart';
 import '../controllers/annotation_controller.dart';
 import '../../../../core/utils/coordinate_converter.dart';
+import '../../../drawing_engine/domain/models/brush_type.dart';
+import '../../../drawing_engine/domain/models/ink_point.dart';
+import '../../../drawing_engine/domain/stylus_input_filter.dart';
+import '../../../drawing_engine/domain/stroke_generator.dart';
 
-/// طبقة الرسم التفاعلية فوق صفحة الـ PDF (Interactive Annotation Overlay)
-/// ترسم الإضافات الحالية بنمط المزج المختار (Multiply, Screen, etc.) وتلتقط الرسم المباشر
+/// طبقة الرسم التفاعلية فوق صفحة الـ PDF (Interactive Annotation & Inking Overlay)
+/// تدعم:
+/// 1. حساسية الضغط العالية للأقلام الرقمية (Stylus Pressure Sensitivity)
+/// 2. رفض راحة اليد التلقائي (Hardware Palm Rejection)
+/// 3. تنعيم المسارات بخوارزمية Perfect Freehand لمختلف أنواع الفرش (Fountain, Pencil, Highlighter)
+/// 4. أدوات الأشكال والتظليل المستطيل مع أوضاع المزج المتقدمة (Multiply, Screen, etc.)
 class AnnotationOverlay extends ConsumerStatefulWidget {
   final int pageNumber;
   final Size pageSizeOnScreen;
@@ -25,85 +34,175 @@ class AnnotationOverlay extends ConsumerStatefulWidget {
 }
 
 class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
-  Offset? _dragStart;
-  Offset? _dragCurrent;
+  // لإدارة رسم الأشكال الهندسية (مستطيل، مربع)
+  Offset? _shapeDragStart;
+  Offset? _shapeDragCurrent;
 
-  void _onPanStart(DragStartDetails details) {
+  // لإدارة رسم ضربات القلم الحي بحساسية الضغط
+  final List<InkPoint> _activeInkPoints = [];
+
+  void _onPointerDown(PointerDownEvent event) {
     final state = ref.read(annotationProvider);
     if (!state.isDrawingActive) return;
 
-    setState(() {
-      _dragStart = details.localPosition;
-      _dragCurrent = details.localPosition;
-    });
-  }
+    // فحص رفض راحة اليد
+    if (StylusInputFilter.isPalmEvent(event)) return;
 
-  void _onPanUpdate(DragUpdateDetails details) {
-    final state = ref.read(annotationProvider);
-    if (!state.isDrawingActive || _dragStart == null) return;
+    final localPos = event.localPosition;
 
-    setState(() {
-      _dragCurrent = details.localPosition;
-    });
-  }
-
-  void _onPanEnd(DragEndDetails details) {
-    final state = ref.read(annotationProvider);
-    if (!state.isDrawingActive || _dragStart == null || _dragCurrent == null) {
-      _resetDrag();
+    if (state.activeTool == AnnotationType.eraser) {
+      // تفعيل الممحاة
+      final changed = ref.read(annotationProvider.notifier).eraseAtPoint(localPos, widget.pageNumber);
+      if (changed) {
+        widget.onAnnotationCommitted?.call();
+      }
       return;
     }
 
-    final screenRect = Rect.fromPoints(_dragStart!, _dragCurrent!);
-
-    // تجاهل اللمسات العشوائية الصغيرة جداً
-    if (screenRect.width > 5 && screenRect.height > 5) {
-      // تحويل مستطيل الشاشة إلى إحداثيات الـ PDF القياسية (72 DPI)
-      final pdfRect = CoordinateConverter.screenRectToPdfRect(
-        screenRect: screenRect,
-        pageSizeOnScreen: widget.pageSizeOnScreen,
-        originalPdfPageSize: widget.originalPdfPageSize,
-      );
-
-      final newAnnotation = PdfAnnotation(
-        id: DateTime.now().microsecondsSinceEpoch.toString(),
-        pageNumber: widget.pageNumber,
-        type: state.activeTool ?? AnnotationType.highlightRect,
-        pdfRect: pdfRect,
-        color: state.activeColor,
-        opacity: state.activeOpacity,
-        blendMode: state.activeBlendMode,
-        isFilled: true,
-        createdAt: DateTime.now(),
-      );
-
-      ref.read(annotationProvider.notifier).addAnnotation(newAnnotation);
-      widget.onAnnotationCommitted?.call();
+    if (state.isInkDrawingActive) {
+      // بدء ضربة قلم رقمي جديدة بحساسية الضغط
+      final pressure = StylusInputFilter.resolvePressure(event);
+      setState(() {
+        _activeInkPoints.clear();
+        _activeInkPoints.add(
+          InkPoint(
+            x: localPos.dx,
+            y: localPos.dy,
+            pressure: pressure,
+            tilt: event.tilt,
+            timestamp: DateTime.now().millisecondsSinceEpoch,
+          ),
+        );
+      });
+    } else {
+      // بدء رسم شكل هندسي (مستطيل)
+      setState(() {
+        _shapeDragStart = localPos;
+        _shapeDragCurrent = localPos;
+      });
     }
-
-    _resetDrag();
   }
 
-  void _resetDrag() {
-    setState(() {
-      _dragStart = null;
-      _dragCurrent = null;
-    });
+  void _onPointerMove(PointerMoveEvent event) {
+    final state = ref.read(annotationProvider);
+    if (!state.isDrawingActive) return;
+
+    // فحص رفض راحة اليد
+    if (StylusInputFilter.isPalmEvent(event)) return;
+
+    final localPos = event.localPosition;
+
+    if (state.activeTool == AnnotationType.eraser) {
+      final changed = ref.read(annotationProvider.notifier).eraseAtPoint(localPos, widget.pageNumber);
+      if (changed) {
+        widget.onAnnotationCommitted?.call();
+      }
+      return;
+    }
+
+    if (state.isInkDrawingActive) {
+      final pressure = StylusInputFilter.resolvePressure(event);
+      setState(() {
+        _activeInkPoints.add(
+          InkPoint(
+            x: localPos.dx,
+            y: localPos.dy,
+            pressure: pressure,
+            tilt: event.tilt,
+            timestamp: DateTime.now().millisecondsSinceEpoch,
+          ),
+        );
+      });
+    } else if (_shapeDragStart != null) {
+      setState(() {
+        _shapeDragCurrent = localPos;
+      });
+    }
+  }
+
+  void _onPointerUp(PointerUpEvent event) {
+    final state = ref.read(annotationProvider);
+    if (!state.isDrawingActive) return;
+
+    if (state.isInkDrawingActive && _activeInkPoints.isNotEmpty) {
+      // إنهاء ضربة القلم وتخزينها ككائن InkStroke
+      if (_activeInkPoints.length > 1) {
+        final strokePath = StrokeGenerator.generateStrokePath(
+          points: _activeInkPoints,
+          brushType: state.activeBrush,
+          sizeMultiplier: state.strokeSizeMultiplier,
+        );
+        final bounds = strokePath.getBounds();
+
+        final newStroke = InkStroke(
+          id: DateTime.now().microsecondsSinceEpoch.toString(),
+          pageNumber: widget.pageNumber,
+          brushType: state.activeBrush,
+          points: List.from(_activeInkPoints),
+          color: state.activeColor,
+          strokeWidth: state.activeBrush.baseSize * state.strokeSizeMultiplier,
+          opacity: state.activeOpacity,
+          blendMode: state.activeBrush.blendMode,
+          boundingBox: bounds,
+        );
+
+        ref.read(annotationProvider.notifier).addInkStroke(newStroke);
+        widget.onAnnotationCommitted?.call();
+      }
+      setState(() {
+        _activeInkPoints.clear();
+      });
+    } else if (_shapeDragStart != null && _shapeDragCurrent != null) {
+      // إنهاء رسم الشكل الهندسي
+      final screenRect = Rect.fromPoints(_shapeDragStart!, _shapeDragCurrent!);
+
+      if (screenRect.width > 5 && screenRect.height > 5) {
+        final pdfRect = CoordinateConverter.screenRectToPdfRect(
+          screenRect: screenRect,
+          pageSizeOnScreen: widget.pageSizeOnScreen,
+          originalPdfPageSize: widget.originalPdfPageSize,
+        );
+
+        final newAnnotation = PdfAnnotation(
+          id: DateTime.now().microsecondsSinceEpoch.toString(),
+          pageNumber: widget.pageNumber,
+          type: state.activeTool ?? AnnotationType.highlightRect,
+          pdfRect: pdfRect,
+          color: state.activeColor,
+          opacity: state.activeOpacity,
+          blendMode: state.activeBlendMode,
+          isFilled: true,
+          createdAt: DateTime.now(),
+        );
+
+        ref.read(annotationProvider.notifier).addAnnotation(newAnnotation);
+        widget.onAnnotationCommitted?.call();
+      }
+      setState(() {
+        _shapeDragStart = null;
+        _shapeDragCurrent = null;
+      });
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final annotState = ref.watch(annotationProvider);
     final pageAnnotations = annotState.annotations.where((a) => a.pageNumber == widget.pageNumber).toList();
+    final pageInkStrokes = annotState.inkStrokes.where((s) => s.pageNumber == widget.pageNumber).toList();
 
     Widget overlay = CustomPaint(
       size: widget.pageSizeOnScreen,
-      painter: _AnnotationPainter(
+      painter: _AdvancedAnnotationPainter(
         annotations: pageAnnotations,
+        inkStrokes: pageInkStrokes,
+        activeInkPoints: _activeInkPoints,
+        activeBrush: annotState.activeBrush,
+        strokeSizeMultiplier: annotState.strokeSizeMultiplier,
         pageSizeOnScreen: widget.pageSizeOnScreen,
         originalPdfPageSize: widget.originalPdfPageSize,
-        currentDragRect: (_dragStart != null && _dragCurrent != null)
-            ? Rect.fromPoints(_dragStart!, _dragCurrent!)
+        currentDragRect: (_shapeDragStart != null && _shapeDragCurrent != null)
+            ? Rect.fromPoints(_shapeDragStart!, _shapeDragCurrent!)
             : null,
         activeColor: annotState.activeColor,
         activeOpacity: annotState.activeOpacity,
@@ -111,14 +210,12 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
       ),
     );
 
-    // إذا كانت أداة الرسم نشطة، تلتقط الطبقة اللمسات للرسم
-    // وإذا لم تكن نشطة، يمرر اللمس للعارض لتقليب الصفحات والزوم بحرية
     if (annotState.isDrawingActive) {
-      return GestureDetector(
+      return Listener(
         behavior: HitTestBehavior.opaque,
-        onPanStart: _onPanStart,
-        onPanUpdate: _onPanUpdate,
-        onPanEnd: _onPanEnd,
+        onPointerDown: _onPointerDown,
+        onPointerMove: _onPointerMove,
+        onPointerUp: _onPointerUp,
         child: overlay,
       );
     } else {
@@ -129,9 +226,13 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
   }
 }
 
-/// الرسام المخصص لرسم الإضافات بوضع المزج الحقيقي (Multiply / Screen / etc.)
-class _AnnotationPainter extends CustomPainter {
+/// الرسام الهندسي المتقدم لضربات الحبر والأشكال بأوضاع المزج
+class _AdvancedAnnotationPainter extends CustomPainter {
   final List<PdfAnnotation> annotations;
+  final List<InkStroke> inkStrokes;
+  final List<InkPoint> activeInkPoints;
+  final BrushType activeBrush;
+  final double strokeSizeMultiplier;
   final Size pageSizeOnScreen;
   final Size originalPdfPageSize;
   final Rect? currentDragRect;
@@ -139,8 +240,12 @@ class _AnnotationPainter extends CustomPainter {
   final double activeOpacity;
   final AnnotationBlendMode activeBlendMode;
 
-  _AnnotationPainter({
+  _AdvancedAnnotationPainter({
     required this.annotations,
+    required this.inkStrokes,
+    required this.activeInkPoints,
+    required this.activeBrush,
+    required this.strokeSizeMultiplier,
     required this.pageSizeOnScreen,
     required this.originalPdfPageSize,
     this.currentDragRect,
@@ -151,7 +256,7 @@ class _AnnotationPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    // 1. رسم الإضافات المؤكدة السابقة المحفوظة في هذه الصفحة
+    // 1. رسم الإضافات الهندسية (المستطيلات والصناديق السابقة)
     for (final annot in annotations) {
       final screenRect = CoordinateConverter.pdfRectToScreenRect(
         pdfRect: annot.pdfRect,
@@ -168,7 +273,39 @@ class _AnnotationPainter extends CustomPainter {
       canvas.drawRect(screenRect, paint);
     }
 
-    // 2. رسم المستطيل النشط أثناء سحب الإصبع حالياً
+    // 2. رسم ضربات الحبر المكتملة السابقة (قلم حبر، رصاص، إلخ)
+    for (final stroke in inkStrokes) {
+      final path = StrokeGenerator.generateStrokePath(
+        points: stroke.points,
+        brushType: stroke.brushType,
+        sizeMultiplier: strokeSizeMultiplier,
+      );
+
+      final paint = Paint()
+        ..color = stroke.color.withOpacity(stroke.opacity)
+        ..style = PaintingStyle.fill
+        ..blendMode = stroke.blendMode;
+
+      canvas.drawPath(path, paint);
+    }
+
+    // 3. رسم ضربة الحبر الحالية المباشرة أثناء حركة القلم
+    if (activeInkPoints.isNotEmpty) {
+      final activePath = StrokeGenerator.generateStrokePath(
+        points: activeInkPoints,
+        brushType: activeBrush,
+        sizeMultiplier: strokeSizeMultiplier,
+      );
+
+      final activeInkPaint = Paint()
+        ..color = activeColor.withOpacity(activeOpacity)
+        ..style = PaintingStyle.fill
+        ..blendMode = activeBrush.blendMode;
+
+      canvas.drawPath(activePath, activeInkPaint);
+    }
+
+    // 4. رسم المستطيل النشط أثناء السحب للأشكال الهندسية
     if (currentDragRect != null) {
       final activePaint = Paint()
         ..color = activeColor.withOpacity(activeOpacity)
@@ -177,7 +314,6 @@ class _AnnotationPainter extends CustomPainter {
 
       canvas.drawRect(currentDragRect!, activePaint);
 
-      // رسم إطار خفيف لتوضيح حدود التحديد أثناء السحب
       final borderPaint = Paint()
         ..color = Colors.white.withOpacity(0.6)
         ..style = PaintingStyle.stroke
@@ -187,5 +323,5 @@ class _AnnotationPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _AnnotationPainter oldDelegate) => true;
+  bool shouldRepaint(covariant _AdvancedAnnotationPainter oldDelegate) => true;
 }
