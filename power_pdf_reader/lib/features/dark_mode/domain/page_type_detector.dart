@@ -38,7 +38,8 @@ class PageTypeDetector {
     try {
       // فحص النصوص القابلة للاستخراج من الصفحة
       final pageText = await page.loadText();
-      final charCount = pageText.text.trim().length;
+      final String text = pageText != null ? pageText.fullText : '';
+      final charCount = text.trim().length;
 
       PageContentType result;
       if (charCount < 30) {

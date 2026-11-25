@@ -11,7 +11,7 @@ dependencies:
     sdk: flutter
 
   # Native High-Performance PDF Engine (PDFium via C++ FFI)
-  pdfrx: ^1.1.25
+  pdfrx: ^1.0.103
 
   # Reactive State Management
   flutter_riverpod: ^2.6.1
