@@ -4,7 +4,6 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -28,21 +27,24 @@ class MainActivity: FlutterActivity() {
             val display = display
             if (display != null) {
                 val modes = display.supportedModes
-                var maxRateMode = modes[0]
-                for (mode in modes) {
-                    if (mode.refreshRate > maxRateMode.refreshRate) {
-                        maxRateMode = mode
+                if (modes.isNotEmpty()) {
+                    var maxRateMode = modes[0]
+                    for (mode in modes) {
+                        if (mode.refreshRate > maxRateMode.refreshRate) {
+                            maxRateMode = mode
+                        }
                     }
+                    val layoutParams = window.attributes
+                    layoutParams.preferredDisplayModeId = maxRateMode.modeId
+                    window.attributes = layoutParams
                 }
-                val layoutParams = window.attributes
-                layoutParams.preferredDisplayModeId = maxRateMode.modeId
-                window.attributes = layoutParams
             }
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleIntent(intent)
         flutterEngine?.let { engine ->
             initialUri?.let { uri ->
