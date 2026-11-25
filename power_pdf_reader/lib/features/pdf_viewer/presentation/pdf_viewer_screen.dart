@@ -9,8 +9,12 @@ import '../../annotations/presentation/controllers/annotation_controller.dart';
 import '../../annotations/presentation/widgets/annotation_overlay.dart';
 import '../../annotations/presentation/widgets/blend_mode_selector_dialog.dart';
 import '../../annotations/data/pdf_incremental_saver.dart';
+import '../../dark_mode/domain/page_type_detector.dart';
+import '../../dark_mode/domain/dark_mode_filters.dart';
+import '../../dark_mode/presentation/controllers/dark_mode_controller.dart';
+import '../../dark_mode/presentation/widgets/dark_mode_dialog.dart';
 
-/// شاشة عارض الـ PDF مع محرك التظليل المستطيل وأوضاع المزج والحفظ التلقائي
+/// شاشة عارض الـ PDF مع محرك التظليل المستطيل وأوضاع المزج والحفظ التلقائي والوضع الداكن الذكي
 class PdfViewerScreen extends ConsumerStatefulWidget {
   final String filePath;
   final String fileName;
@@ -34,6 +38,7 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
   bool _isDocumentLoaded = false;
   String? _errorMessage;
   bool _isAutoSaving = false;
+  PageContentType _currentPageType = PageContentType.scannedRaster;
 
   @override
   void initState() {
@@ -45,6 +50,7 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
   @override
   void dispose() {
     _autoSaveAnnotations();
+    PageTypeDetector.clearCache(widget.filePath);
     _pdfController.dispose();
     super.dispose();
   }
@@ -66,7 +72,8 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
     }
   }
 
-  void _onPageChanged(int? pageNumber) {
+  /// تحديث الصفحة وفحص نوع محتواها تلقائياً (Scanned vs Vector)
+  void _onPageChanged(int? pageNumber) async {
     if (pageNumber != null && pageNumber != _currentPage) {
       setState(() => _currentPage = pageNumber);
 
@@ -76,6 +83,18 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
         pageNumber: pageNumber,
         totalPages: _totalPages,
       );
+
+      // فحص نوع محتوى الصفحة في الخلفية دون تعطيل واجهة المستخدم
+      if (_pdfController.isReady) {
+        final page = _pdfController.pages[pageNumber - 1];
+        final type = await PageTypeDetector.detectPageType(
+          documentPath: widget.filePath,
+          page: page,
+        );
+        if (mounted && type != _currentPageType) {
+          setState(() => _currentPageType = type);
+        }
+      }
     }
   }
 
@@ -83,6 +102,7 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
   Widget build(BuildContext context) {
     final annotState = ref.watch(annotationProvider);
     final annotNotifier = ref.read(annotationProvider.notifier);
+    final darkModeState = ref.watch(darkModeProvider);
     final file = File(widget.filePath);
 
     if (!file.existsSync()) {
@@ -106,7 +126,14 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
       );
     }
 
+    // حساب الفلتر المناسب للصفحة الحالية والنمط المختار
+    final activeFilter = DarkModeFilters.getFilterForPage(
+      preset: darkModeState.preset,
+      pageType: _currentPageType,
+    );
+
     return Scaffold(
+      backgroundColor: darkModeState.isDarkModeActive ? AppTheme.darkBackground : const Color(0xFFEBEBEB),
       appBar: AppBar(
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -119,8 +146,8 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
             ),
             if (_isDocumentLoaded)
               Text(
-                'صفحة $_currentPage من $_totalPages',
-                style: TextStyle(fontSize: 12, color: Colors.white.withOpacity(0.6)),
+                'صفحة $_currentPage من $_totalPages • ${_currentPageType == PageContentType.scannedRaster ? "ممسوح ضوئياً" : "نص رقمي"}',
+                style: TextStyle(fontSize: 11, color: Colors.white.withOpacity(0.6)),
               ),
           ],
         ),
@@ -137,6 +164,16 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
                 ),
               ),
             ),
+
+          // زر الوضع الداكن الذكي (Smart Dark Mode Button)
+          IconButton(
+            icon: Icon(
+              darkModeState.isDarkModeActive ? Icons.dark_mode_rounded : Icons.dark_mode_outlined,
+              color: darkModeState.isDarkModeActive ? Colors.amber : Colors.white70,
+            ),
+            tooltip: 'الوضع الداكن الذكي',
+            onPressed: () => DarkModeDialog.show(context),
+          ),
 
           // زر التراجع (Undo)
           IconButton(
@@ -174,37 +211,51 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
       ),
       body: Stack(
         children: [
-          // عارض الـ PDF مع طبقة الرسم التفاعلية فوق كل صفحة
-          PdfViewer.file(
-            widget.filePath,
-            controller: _pdfController,
-            params: PdfViewerParams(
-              pageNumber: widget.initialPage,
-              enableTextSelection: !annotState.isDrawingActive,
-              layoutPages: (pages, params) {
-                final height = pages.fold<double>(0.0, (prev, page) => prev + page.height + 12);
-                final maxWidth = pages.fold<double>(0.0, (prev, page) => page.width > prev ? page.width : prev);
-                return PdfPageLayout(
-                  pageLayouts: pages.map((page) => Rect.fromLTWH(0, 0, page.width, page.height)).toList(),
-                  documentSize: Size(maxWidth, height),
-                );
-              },
-              // دمج طبقة الـ AnnotationOverlay فوق كل صفحة بكسلياً
-              pageOverlayBuilder: (context, pageRect, page) {
-                return AnnotationOverlay(
-                  pageNumber: page.pageNumber,
-                  pageSizeOnScreen: pageRect.size,
-                  originalPdfPageSize: Size(page.width, page.height),
-                  onAnnotationCommitted: _autoSaveAnnotations,
-                );
-              },
-              onDocumentLoaded: (document) {
-                setState(() {
-                  _totalPages = document.pages.length;
-                  _isDocumentLoaded = true;
-                });
-              },
-              onPageChanged: _onPageChanged,
+          // عارض الـ PDF مع تغليف الرندر بالفلتر المناسب عند تفعيل الوضع الداكن
+          ColorFiltered(
+            colorFilter: activeFilter ?? const ColorFilter.mode(Colors.transparent, BlendMode.dst),
+            child: PdfViewer.file(
+              widget.filePath,
+              controller: _pdfController,
+              params: PdfViewerParams(
+                pageNumber: widget.initialPage,
+                enableTextSelection: !annotState.isDrawingActive,
+                layoutPages: (pages, params) {
+                  final height = pages.fold<double>(0.0, (prev, page) => prev + page.height + 12);
+                  final maxWidth = pages.fold<double>(0.0, (prev, page) => page.width > prev ? page.width : prev);
+                  return PdfPageLayout(
+                    pageLayouts: pages.map((page) => Rect.fromLTWH(0, 0, page.width, page.height)).toList(),
+                    documentSize: Size(maxWidth, height),
+                  );
+                },
+                // دمج طبقة الـ AnnotationOverlay فوق كل صفحة بكسلياً
+                pageOverlayBuilder: (context, pageRect, page) {
+                  return AnnotationOverlay(
+                    pageNumber: page.pageNumber,
+                    pageSizeOnScreen: pageRect.size,
+                    originalPdfPageSize: Size(page.width, page.height),
+                    onAnnotationCommitted: _autoSaveAnnotations,
+                  );
+                },
+                onDocumentLoaded: (document) async {
+                  setState(() {
+                    _totalPages = document.pages.length;
+                    _isDocumentLoaded = true;
+                  });
+
+                  // فحص نوع الصفحة الأولى فور فتح المستند
+                  if (document.pages.isNotEmpty) {
+                    final type = await PageTypeDetector.detectPageType(
+                      documentPath: widget.filePath,
+                      page: document.pages.first,
+                    );
+                    if (mounted) {
+                      setState(() => _currentPageType = type);
+                    }
+                  }
+                },
+                onPageChanged: _onPageChanged,
+              ),
             ),
           ),
 
