@@ -2,7 +2,9 @@ package com.powerpdf.reader
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -13,7 +15,30 @@ class MainActivity: FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableHighRefreshRate()
         handleIntent(intent)
+    }
+
+    /**
+     * تمكين أعلى معدل تحديث للشاشة متاح على الجهاز (90Hz / 120Hz / 144Hz)
+     * لتوفير سلاسة فائقة تحاكي شاشات ProMotion في iPad
+     */
+    private fun enableHighRefreshRate() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val display = display
+            if (display != null) {
+                val modes = display.supportedModes
+                var maxRateMode = modes[0]
+                for (mode in modes) {
+                    if (mode.refreshRate > maxRateMode.refreshRate) {
+                        maxRateMode = mode
+                    }
+                }
+                val layoutParams = window.attributes
+                layoutParams.preferredDisplayModeId = maxRateMode.modeId
+                window.attributes = layoutParams
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {

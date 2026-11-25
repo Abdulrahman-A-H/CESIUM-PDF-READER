@@ -13,8 +13,14 @@
         android:label="Power PDF"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
-        android:requestLegacyExternalStorage="true">
+        android:requestLegacyExternalStorage="true"
+        android:hardwareAccelerated="true"
+        android:largeHeap="true">
         
+        <!-- تمكين معدل التحديث العالي 120Hz/90Hz على شاشات التابلت والهواتف الحديثة -->
+        <meta-data android:name="android.view.display.refresh_rate" android:value="120" />
+        <meta-data android:name="android.max_aspect" android:value="2.5" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
