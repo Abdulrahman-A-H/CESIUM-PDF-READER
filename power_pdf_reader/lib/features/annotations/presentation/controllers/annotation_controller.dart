@@ -116,12 +116,12 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     );
   }
 
-  /// تشغيل الممحاة لحذف أي ضربة حبر تتقاطع مع نقطة اللمس
-  bool eraseAtPoint(Offset point, int pageNumber) {
+  /// تشغيل الممحاة لحذف أي ضربة حبر تتقاطع مع نقطة اللمس (في فضاء إحداثيات الـ PDF)
+  bool eraseAtPoint(Offset pdfPoint, int pageNumber, {double threshold = 18.0}) {
     final originalCount = state.inkStrokes.length;
     final remainingStrokes = state.inkStrokes.where((stroke) {
       if (stroke.pageNumber != pageNumber) return true;
-      return !stroke.intersectsWithPoint(point, 18.0);
+      return !stroke.intersectsWithPoint(pdfPoint, threshold);
     }).toList();
 
     if (remainingStrokes.length != originalCount) {

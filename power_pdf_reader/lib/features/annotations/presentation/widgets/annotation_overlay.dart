@@ -51,11 +51,8 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
     final localPos = event.localPosition;
 
     if (state.activeTool == AnnotationType.eraser) {
-      // تفعيل الممحاة
-      final changed = ref.read(annotationProvider.notifier).eraseAtPoint(localPos, widget.pageNumber);
-      if (changed) {
-        widget.onAnnotationCommitted?.call();
-      }
+      // تفعيل الممحاة في فضاء إحداثيات الـ PDF لتطابق أي مستوى تكبير
+      _eraseAtScreenPos(localPos);
       return;
     }
 
@@ -93,10 +90,7 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
     final localPos = event.localPosition;
 
     if (state.activeTool == AnnotationType.eraser) {
-      final changed = ref.read(annotationProvider.notifier).eraseAtPoint(localPos, widget.pageNumber);
-      if (changed) {
-        widget.onAnnotationCommitted?.call();
-      }
+      _eraseAtScreenPos(localPos);
       return;
     }
 
@@ -120,35 +114,55 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
     }
   }
 
+  void _eraseAtScreenPos(Offset localPos) {
+    final scale = CoordinateConverter.computeScale(
+      pageSizeOnScreen: widget.pageSizeOnScreen,
+      originalPdfPageSize: widget.originalPdfPageSize,
+    );
+    final pdfPoint = CoordinateConverter.screenToPdfPoint(
+      screenPoint: localPos,
+      pageSizeOnScreen: widget.pageSizeOnScreen,
+      originalPdfPageSize: widget.originalPdfPageSize,
+    );
+    final pdfThreshold = 18.0 / (scale > 0 ? scale : 1.0);
+    final changed = ref.read(annotationProvider.notifier).eraseAtPoint(
+      pdfPoint,
+      widget.pageNumber,
+      threshold: pdfThreshold,
+    );
+    if (changed) {
+      widget.onAnnotationCommitted?.call();
+    }
+  }
+
   void _onPointerUp(PointerUpEvent event) {
     final state = ref.read(annotationProvider);
     if (!state.isDrawingActive) return;
 
     if (state.isInkDrawingActive && _activeInkPoints.isNotEmpty) {
-      // إنهاء ضربة القلم وتخزينها ككائن InkStroke
-      if (_activeInkPoints.length > 1) {
-        final strokePath = StrokeGenerator.generateStrokePath(
-          points: _activeInkPoints,
-          brushType: state.activeBrush,
-          sizeMultiplier: state.strokeSizeMultiplier,
-        );
-        final bounds = strokePath.getBounds();
+      // تحويل نقاط القلم من الشاشة إلى إحداثيات الـ PDF القياسية (72 DPI) لتثبت مع أي Zoom
+      final pdfPoints = CoordinateConverter.screenToPdfInkPoints(
+        screenPoints: _activeInkPoints,
+        pageSizeOnScreen: widget.pageSizeOnScreen,
+        originalPdfPageSize: widget.originalPdfPageSize,
+      );
+      final pdfStrokeWidth = state.activeBrush.baseSize * state.strokeSizeMultiplier;
+      final bounds = CoordinateConverter.computePdfBoundingBox(pdfPoints, pdfStrokeWidth);
 
-        final newStroke = InkStroke(
-          id: DateTime.now().microsecondsSinceEpoch.toString(),
-          pageNumber: widget.pageNumber,
-          brushType: state.activeBrush,
-          points: List.from(_activeInkPoints),
-          color: state.activeColor,
-          strokeWidth: state.activeBrush.baseSize * state.strokeSizeMultiplier,
-          opacity: state.activeOpacity,
-          blendMode: state.activeBrush.blendMode,
-          boundingBox: bounds,
-        );
+      final newStroke = InkStroke(
+        id: DateTime.now().microsecondsSinceEpoch.toString(),
+        pageNumber: widget.pageNumber,
+        brushType: state.activeBrush,
+        points: pdfPoints,
+        color: state.activeColor,
+        strokeWidth: pdfStrokeWidth,
+        opacity: state.activeOpacity,
+        blendMode: state.activeBrush.blendMode,
+        boundingBox: bounds,
+      );
 
-        ref.read(annotationProvider.notifier).addInkStroke(newStroke);
-        widget.onAnnotationCommitted?.call();
-      }
+      ref.read(annotationProvider.notifier).addInkStroke(newStroke);
+      widget.onAnnotationCommitted?.call();
       setState(() {
         _activeInkPoints.clear();
       });
@@ -256,6 +270,11 @@ class _AdvancedAnnotationPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    final scale = CoordinateConverter.computeScale(
+      pageSizeOnScreen: pageSizeOnScreen,
+      originalPdfPageSize: originalPdfPageSize,
+    );
+
     // 1. رسم الإضافات الهندسية (المستطيلات والصناديق السابقة)
     for (final annot in annotations) {
       final screenRect = CoordinateConverter.pdfRectToScreenRect(
@@ -267,18 +286,25 @@ class _AdvancedAnnotationPainter extends CustomPainter {
       final paint = Paint()
         ..color = annot.color.withOpacity(annot.opacity)
         ..style = annot.isFilled ? PaintingStyle.fill : PaintingStyle.stroke
-        ..strokeWidth = annot.strokeWidth
+        ..strokeWidth = annot.strokeWidth * scale
         ..blendMode = annot.blendMode.flutterBlendMode;
 
       canvas.drawRect(screenRect, paint);
     }
 
-    // 2. رسم ضربات الحبر المكتملة السابقة (قلم حبر، رصاص، إلخ)
+    // 2. رسم ضربات الحبر المكتملة السابقة بعد تحويلها من إحداثيات الـ PDF إلى الشاشة الحالية
     for (final stroke in inkStrokes) {
+      final screenPoints = CoordinateConverter.pdfToScreenInkPoints(
+        pdfPoints: stroke.points,
+        pageSizeOnScreen: pageSizeOnScreen,
+        originalPdfPageSize: originalPdfPageSize,
+      );
+
       final path = StrokeGenerator.generateStrokePath(
-        points: stroke.points,
+        points: screenPoints,
         brushType: stroke.brushType,
-        sizeMultiplier: strokeSizeMultiplier,
+        baseStrokeWidth: stroke.strokeWidth,
+        scale: scale,
       );
 
       final paint = Paint()
@@ -295,6 +321,7 @@ class _AdvancedAnnotationPainter extends CustomPainter {
         points: activeInkPoints,
         brushType: activeBrush,
         sizeMultiplier: strokeSizeMultiplier,
+        scale: scale,
       );
 
       final activeInkPaint = Paint()

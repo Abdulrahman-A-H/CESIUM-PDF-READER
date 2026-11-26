@@ -11,13 +11,17 @@ class StrokeGenerator {
     required List<InkPoint> points,
     required BrushType brushType,
     double sizeMultiplier = 1.0,
+    double? baseStrokeWidth,
+    double scale = 1.0,
   }) {
     final path = Path();
     if (points.isEmpty) return path;
 
+    final effectiveBaseSize = (baseStrokeWidth ?? (brushType.baseSize * sizeMultiplier)) * scale;
+
     if (points.length == 1) {
       final p = points.first;
-      final radius = (brushType.baseSize * sizeMultiplier * (0.5 + p.pressure * 0.5)) / 2;
+      final radius = (effectiveBaseSize * (0.5 + p.pressure * 0.5)) / 2;
       path.addOval(Rect.fromCircle(center: p.offset, radius: radius));
       return path;
     }
@@ -43,10 +47,10 @@ class StrokeGenerator {
       final nx = -dy / len; // المتجه العمودي Normal X
       final ny = dx / len;  // المتجه العمودي Normal Y
 
-      // حساب سمك الخط عند هذه النقطة بناءً على قوة الضغط
+      // حساب سمك الخط عند هذه النقطة بناءً على قوة الضغط ومقياس التكبير
       // كلما زاد الضغط زاد السمك، مع تأثير الترقق (Thinning)
       final pressureFactor = 0.3 + (current.pressure * (1.0 - brushType.thinning + 0.7));
-      final halfWidth = (brushType.baseSize * sizeMultiplier * pressureFactor) / 2.0;
+      final halfWidth = (effectiveBaseSize * pressureFactor) / 2.0;
 
       leftPoints.add(Offset(current.x + nx * halfWidth, current.y + ny * halfWidth));
       rightPoints.add(Offset(current.x - nx * halfWidth, current.y - ny * halfWidth));
