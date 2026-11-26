@@ -11,7 +11,7 @@ import '../../dark_mode/domain/page_type_detector.dart';
 import '../../dark_mode/domain/dark_mode_filters.dart';
 import '../../dark_mode/presentation/controllers/dark_mode_controller.dart';
 import '../../dark_mode/presentation/widgets/dark_mode_dialog.dart';
-import '../../palette/presentation/widgets/floating_tool_palette.dart';
+import '../../palette/presentation/widgets/docked_annotation_toolbar.dart';
 import '../../fast_scroller/presentation/widgets/fast_scroller_thumb.dart';
 
 /// شاشة عارض الـ PDF المتكاملة بمحرك Google PDFium فائق السرعة
@@ -39,6 +39,7 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
   int _totalPages = 0;
   bool _isDocumentLoaded = false;
   bool _isAutoSaving = false;
+  bool _showToolbar = true;
   PageContentType _currentPageType = PageContentType.scannedRaster;
 
   @override
@@ -164,6 +165,16 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
               ),
             ),
 
+          // زر إظهار/إخفاء شريط أدوات التعديل
+          IconButton(
+            icon: Icon(
+              _showToolbar ? Icons.edit_off_rounded : Icons.edit_note_rounded,
+              color: _showToolbar ? AppTheme.accentAmber : Colors.white70,
+            ),
+            tooltip: _showToolbar ? 'إخفاء شريط الأدوات' : 'إظهار شريط الأدوات',
+            onPressed: () => setState(() => _showToolbar = !_showToolbar),
+          ),
+
           // زر الوضع الداكن الذكي
           IconButton(
             icon: Icon(
@@ -194,66 +205,72 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
             ),
         ],
       ),
-      body: Stack(
+      body: Column(
         children: [
-          // 1. عارض الـ PDF مع طبقة الرسم التفاعلية فوق كل صفحة
-          ColorFiltered(
-            colorFilter: activeFilter ?? const ColorFilter.mode(Colors.transparent, BlendMode.dst),
-            child: PdfViewer.file(
-              widget.filePath,
-              controller: _pdfController,
-              initialPageNumber: widget.initialPage,
-              params: PdfViewerParams(
-                enableTextSelection: !annotState.isDrawingActive,
-                // دمج طبقة الـ AnnotationOverlay فوق كل صفحة بكسلياً
-                pageOverlaysBuilder: (context, pageRect, page) {
-                  return [
-                    Positioned.fill(
-                      child: AnnotationOverlay(
-                        pageNumber: page.pageNumber,
-                        pageSizeOnScreen: pageRect.size,
-                        originalPdfPageSize: Size(page.width, page.height),
-                        onAnnotationCommitted: _autoSaveAnnotations,
-                      ),
-                    ),
-                  ];
-                },
-                onViewerReady: (document, controller) async {
-                  setState(() {
-                    _document = document;
-                    _totalPages = document.pages.length;
-                    _isDocumentLoaded = true;
-                  });
+          Expanded(
+            child: Stack(
+              children: [
+                // 1. عارض الـ PDF مع طبقة الرسم التفاعلية فوق كل صفحة
+                ColorFiltered(
+                  colorFilter: activeFilter ?? const ColorFilter.mode(Colors.transparent, BlendMode.dst),
+                  child: PdfViewer.file(
+                    widget.filePath,
+                    controller: _pdfController,
+                    initialPageNumber: widget.initialPage,
+                    params: PdfViewerParams(
+                      enableTextSelection: !annotState.isDrawingActive,
+                      // دمج طبقة الـ AnnotationOverlay فوق كل صفحة بكسلياً
+                      pageOverlaysBuilder: (context, pageRect, page) {
+                        return [
+                          Positioned.fill(
+                            child: AnnotationOverlay(
+                              pageNumber: page.pageNumber,
+                              pageSizeOnScreen: pageRect.size,
+                              originalPdfPageSize: Size(page.width, page.height),
+                              onAnnotationCommitted: _autoSaveAnnotations,
+                            ),
+                          ),
+                        ];
+                      },
+                      onViewerReady: (document, controller) async {
+                        setState(() {
+                          _document = document;
+                          _totalPages = document.pages.length;
+                          _isDocumentLoaded = true;
+                        });
 
-                  if (document.pages.isNotEmpty) {
-                    final initialIdx = (widget.initialPage - 1).clamp(0, document.pages.length - 1);
-                    final type = await PageTypeDetector.detectPageType(
-                      documentPath: widget.filePath,
-                      page: document.pages[initialIdx],
-                    );
-                    if (mounted) {
-                      setState(() => _currentPageType = type);
+                        if (document.pages.isNotEmpty) {
+                          final initialIdx = (widget.initialPage - 1).clamp(0, document.pages.length - 1);
+                          final type = await PageTypeDetector.detectPageType(
+                            documentPath: widget.filePath,
+                            page: document.pages[initialIdx],
+                          );
+                          if (mounted) {
+                            setState(() => _currentPageType = type);
+                          }
+                        }
+                      },
+                      onPageChanged: _onPageChanged,
+                    ),
+                  ),
+                ),
+
+                // 2. شريط التمرير السريع الذكي على حافة الشاشة (Fast-Scroller Thumb)
+                FastScrollerThumb(
+                  currentPage: _currentPage,
+                  totalPages: _totalPages,
+                  onJumpToPage: (page) {
+                    if (_pdfController.isReady) {
+                      _pdfController.goToPage(pageNumber: page);
                     }
-                  }
-                },
-                onPageChanged: _onPageChanged,
-              ),
+                  },
+                ),
+              ],
             ),
           ),
 
-          // 2. شريط التمرير السريع الذكي على حافة الشاشة (Fast-Scroller Thumb)
-          FastScrollerThumb(
-            currentPage: _currentPage,
-            totalPages: _totalPages,
-            onJumpToPage: (page) {
-              if (_pdfController.isReady) {
-                _pdfController.goToPage(pageNumber: page);
-              }
-            },
-          ),
-
-          // 3. لوحة الأدوات العائمة المجسمة الفخمة (The Skeuomorphic Floating Palette)
-          const FloatingToolPalette(),
+          // 3. شريط الأدوات الثابت الاحترافي أسفل الشاشة (Docked Toolbar)
+          if (_showToolbar) const DockedAnnotationToolbar(),
         ],
       ),
     );
