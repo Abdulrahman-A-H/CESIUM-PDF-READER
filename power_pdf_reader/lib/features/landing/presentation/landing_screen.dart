@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:intl/intl.dart';
+import 'package:path/path.dart' as p;
 import '../../../core/models/pdf_file_info.dart';
 import '../../../core/services/permission_service.dart';
 import '../../../core/services/recent_files_service.dart';
@@ -18,6 +19,7 @@ class LandingScreen extends StatefulWidget {
 
 class _LandingScreenState extends State<LandingScreen> {
   List<PdfFileInfo> _recentFiles = [];
+  List<PdfFileInfo> _deviceFiles = [];
   bool _isLoading = true;
   bool _hasStoragePermission = true;
 
@@ -31,14 +33,51 @@ class _LandingScreenState extends State<LandingScreen> {
     setState(() => _isLoading = true);
     final hasPermission = await PermissionService.hasStoragePermission();
     final recents = await RecentFilesService.getRecentFiles();
+    final devicePdfs = hasPermission ? await _scanDevicePdfs() : <PdfFileInfo>[];
 
     if (mounted) {
       setState(() {
         _hasStoragePermission = hasPermission;
         _recentFiles = recents;
+        _deviceFiles = devicePdfs;
         _isLoading = false;
       });
     }
+  }
+
+  /// فحص مجلدات الجهاز الشائعة لعرض ملفات الـ PDF بمسارها الحقيقي المباشر (بدون نسخ Cache)
+  Future<List<PdfFileInfo>> _scanDevicePdfs() async {
+    if (!Platform.isAndroid) return [];
+    final dirsToScan = [
+      '/storage/emulated/0/Download',
+      '/storage/emulated/0/Documents',
+      '/storage/emulated/0/Books',
+    ];
+    final List<PdfFileInfo> found = [];
+
+    for (final dirPath in dirsToScan) {
+      try {
+        final dir = Directory(dirPath);
+        if (!dir.existsSync()) continue;
+        await for (final entity in dir.list(recursive: true, followLinks: false)) {
+          if (entity is File && entity.path.toLowerCase().endsWith('.pdf')) {
+            try {
+              final stat = entity.statSync();
+              found.add(PdfFileInfo(
+                path: entity.path,
+                name: p.basename(entity.path),
+                sizeInBytes: stat.size,
+                lastOpened: stat.modified,
+              ));
+              if (found.length >= 40) break;
+            } catch (_) {}
+          }
+        }
+      } catch (_) {}
+    }
+
+    found.sort((a, b) => b.lastOpened.compareTo(a.lastOpened));
+    return found;
   }
 
   /// طلب أذونات التخزين
@@ -364,6 +403,47 @@ class _LandingScreenState extends State<LandingScreen> {
                         ),
                       );
                     }),
+                  ],
+
+                  if (_deviceFiles.isNotEmpty) ...[
+                    const SizedBox(height: 24),
+                    const Text(
+                      'ملفات الجهاز المباشرة (Download / Documents)',
+                      style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 12),
+                    ..._deviceFiles.map((item) => Card(
+                          margin: const EdgeInsets.only(bottom: 10),
+                          child: ListTile(
+                            leading: Container(
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: AppTheme.accentBlue.withOpacity(0.12),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: const Icon(Icons.description_rounded, color: AppTheme.accentBlue, size: 24),
+                            ),
+                            title: Text(
+                              item.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                            ),
+                            subtitle: Text(
+                              '${item.formattedSize}  •  ${p.dirname(item.path).replaceFirst('/storage/emulated/0', '')}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 12, color: Colors.white.withOpacity(0.5)),
+                            ),
+                            onTap: () {
+                              _openPdf(
+                                filePath: item.path,
+                                fileName: item.name,
+                                fileSize: item.sizeInBytes,
+                              );
+                            },
+                          ),
+                        )),
                   ],
                 ],
               ),

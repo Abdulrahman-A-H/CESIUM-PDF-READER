@@ -6,7 +6,6 @@ import '../../../core/services/recent_files_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../annotations/presentation/controllers/annotation_controller.dart';
 import '../../annotations/presentation/widgets/annotation_overlay.dart';
-import '../../annotations/data/pdf_incremental_saver.dart';
 import '../../dark_mode/domain/page_type_detector.dart';
 import '../../dark_mode/domain/dark_mode_filters.dart';
 import '../../dark_mode/presentation/controllers/dark_mode_controller.dart';
@@ -32,45 +31,52 @@ class PdfViewerScreen extends ConsumerStatefulWidget {
   ConsumerState<PdfViewerScreen> createState() => _PdfViewerScreenState();
 }
 
-class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
+class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
+    with WidgetsBindingObserver {
   late final PdfViewerController _pdfController;
   PdfDocument? _document;
   int _currentPage = 1;
   int _totalPages = 0;
   bool _isDocumentLoaded = false;
-  bool _isAutoSaving = false;
   bool _showToolbar = true;
   PageContentType _currentPageType = PageContentType.scannedRaster;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _currentPage = widget.initialPage;
     _pdfController = PdfViewerController();
+
+    // تحميل التعليقات والرسومات المحفوظة لهذا الملف فور الفتح
+    Future.microtask(() {
+      if (mounted) {
+        ref.read(annotationProvider.notifier).loadForFile(widget.filePath);
+      }
+    });
   }
 
   @override
   void dispose() {
-    _autoSaveAnnotations();
+    WidgetsBinding.instance.removeObserver(this);
     PageTypeDetector.clearCache(widget.filePath);
     super.dispose();
   }
 
-  /// تنفيذ الحفظ التلقائي التراكمي في الملف الأصلي
-  Future<void> _autoSaveAnnotations() async {
-    final state = ref.read(annotationProvider);
-    if (state.annotations.isEmpty && state.inkStrokes.isEmpty) return;
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // حفظ تلقائي فوري عند إرسال التطبيق للخلفية أو قفل الشاشة
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.detached) {
+      ref.read(annotationProvider.notifier).flushAutoSave(syncToPdf: true);
+    }
+  }
 
-    if (mounted) setState(() => _isAutoSaving = true);
-
-    await PdfIncrementalSaver.saveIncrementalAnnotations(
-      filePath: widget.filePath,
-      newAnnotations: state.annotations,
-      newInkStrokes: state.inkStrokes,
-    );
-
+  Future<void> _handleExit() async {
+    await ref.read(annotationProvider.notifier).flushAutoSave(syncToPdf: true);
     if (mounted) {
-      setState(() => _isAutoSaving = false);
+      Navigator.of(context).pop();
     }
   }
 
@@ -132,9 +138,16 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
       pageType: _currentPageType,
     );
 
-    return Scaffold(
-      backgroundColor: darkModeState.isDarkModeActive ? AppTheme.darkBackground : const Color(0xFFEBEBEB),
-      appBar: AppBar(
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop) {
+          _handleExit();
+        }
+      },
+      child: Scaffold(
+        backgroundColor: darkModeState.isDarkModeActive ? AppTheme.darkBackground : const Color(0xFFEBEBEB),
+        appBar: AppBar(
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -152,8 +165,8 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
           ],
         ),
         actions: [
-          // مؤشر الحفظ التلقائي
-          if (_isAutoSaving)
+          // مؤشر حالة الحفظ التلقائي الفعلي
+          if (annotState.isSaving)
             const Padding(
               padding: EdgeInsets.symmetric(horizontal: 8),
               child: Center(
@@ -161,6 +174,18 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
                   width: 18,
                   height: 18,
                   child: CircularProgressIndicator(strokeWidth: 2, color: AppTheme.accentAmber),
+                ),
+              ),
+            )
+          else if (annotState.annotations.isNotEmpty || annotState.inkStrokes.isNotEmpty)
+            Tooltip(
+              message: annotState.isDirty ? 'جاري الحفظ...' : 'تم الحفظ تلقائياً',
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                child: Icon(
+                  annotState.isDirty ? Icons.sync_rounded : Icons.cloud_done_rounded,
+                  size: 19,
+                  color: annotState.isDirty ? AppTheme.accentAmber : const Color(0xFF00E676),
                 ),
               ),
             ),
@@ -227,7 +252,6 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
                               pageNumber: page.pageNumber,
                               pageSizeOnScreen: pageRect.size,
                               originalPdfPageSize: Size(page.width, page.height),
-                              onAnnotationCommitted: _autoSaveAnnotations,
                             ),
                           ),
                         ];
@@ -272,6 +296,7 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen> {
           // 3. شريط الأدوات الثابت الاحترافي أسفل الشاشة (Docked Toolbar)
           if (_showToolbar) const DockedAnnotationToolbar(),
         ],
+      ),
       ),
     );
   }
