@@ -190,6 +190,19 @@ class _FloatingToolPaletteState extends ConsumerState<FloatingToolPalette> with 
               onTap: () => notifier.selectTool(AnnotationType.eraser),
             ),
 
+            const SizedBox(width: 4),
+
+            // زر السماح بالرسم بالإصبع (مغلق افتراضياً لتفريق القلم عن اليد تلقائياً)
+            AnimatedToolItem(
+              icon: Icons.touch_app_rounded,
+              tooltip: state.drawWithFinger
+                  ? 'الرسم بالإصبع مفعّل'
+                  : 'وضع القلم فقط (الإصبع للتمرير والزوم)',
+              isSelected: state.drawWithFinger,
+              activeColor: const Color(0xFF00E676),
+              onTap: notifier.toggleFingerDrawing,
+            ),
+
             const SizedBox(width: 8),
             Container(height: 26, width: 1.2, color: Colors.white24),
             const SizedBox(width: 8),

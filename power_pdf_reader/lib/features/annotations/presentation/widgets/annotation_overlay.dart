@@ -45,13 +45,11 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
     final state = ref.read(annotationProvider);
     if (!state.isDrawingActive) return;
 
-    // فحص رفض راحة اليد
-    if (StylusInputFilter.isPalmEvent(event)) return;
-
     final localPos = event.localPosition;
 
-    if (state.activeTool == AnnotationType.eraser) {
-      // تفعيل الممحاة في فضاء إحداثيات الـ PDF لتطابق أي مستوى تكبير
+    // إذا قُلب القلم (طرف الممحاة) أو كانت أداة الممحاة مختارة، يمسح تلقائياً
+    if (event.kind == PointerDeviceKind.invertedStylus ||
+        state.activeTool == AnnotationType.eraser) {
       _eraseAtScreenPos(localPos);
       return;
     }
@@ -84,12 +82,10 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
     final state = ref.read(annotationProvider);
     if (!state.isDrawingActive) return;
 
-    // فحص رفض راحة اليد
-    if (StylusInputFilter.isPalmEvent(event)) return;
-
     final localPos = event.localPosition;
 
-    if (state.activeTool == AnnotationType.eraser) {
+    if (event.kind == PointerDeviceKind.invertedStylus ||
+        state.activeTool == AnnotationType.eraser) {
       _eraseAtScreenPos(localPos);
       return;
     }
@@ -199,6 +195,14 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
     }
   }
 
+  void _onPointerCancel() {
+    setState(() {
+      _activeInkPoints.clear();
+      _shapeDragStart = null;
+      _shapeDragCurrent = null;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final annotState = ref.watch(annotationProvider);
@@ -225,11 +229,28 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
     );
 
     if (annotState.isDrawingActive) {
-      return Listener(
-        behavior: HitTestBehavior.opaque,
-        onPointerDown: _onPointerDown,
-        onPointerMove: _onPointerMove,
-        onPointerUp: _onPointerUp,
+      return RawGestureDetector(
+        behavior: HitTestBehavior.translucent,
+        gestures: <Type, GestureRecognizerFactory>{
+          _StylusDrawingGestureRecognizer:
+              GestureRecognizerFactoryWithHandlers<_StylusDrawingGestureRecognizer>(
+            () => _StylusDrawingGestureRecognizer(
+              allowFingerDrawing: annotState.drawWithFinger,
+              onDown: _onPointerDown,
+              onMove: _onPointerMove,
+              onUp: _onPointerUp,
+              onCancel: _onPointerCancel,
+            ),
+            (_StylusDrawingGestureRecognizer instance) {
+              instance
+                ..allowFingerDrawing = annotState.drawWithFinger
+                ..onDown = _onPointerDown
+                ..onMove = _onPointerMove
+                ..onUp = _onPointerUp
+                ..onCancel = _onPointerCancel;
+            },
+          ),
+        },
         child: overlay,
       );
     } else {
@@ -238,6 +259,78 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
       );
     }
   }
+}
+
+/// مُعرّف إيماءات ذكي يشارك في حلبة الإيماءات (Gesture Arena):
+/// يقبل القلم الرقمي (Stylus) فوراً للرسم، ويرفض لمسات الإصبع (Touch)
+/// لتمر بشفافية تامة إلى عارض الـ PDF للتمرير والتكبير تلقائياً بدون تبديل يدوي.
+class _StylusDrawingGestureRecognizer extends OneSequenceGestureRecognizer {
+  bool allowFingerDrawing;
+  ValueChanged<PointerDownEvent>? onDown;
+  ValueChanged<PointerMoveEvent>? onMove;
+  ValueChanged<PointerUpEvent>? onUp;
+  VoidCallback? onCancel;
+
+  _StylusDrawingGestureRecognizer({
+    required this.allowFingerDrawing,
+    this.onDown,
+    this.onMove,
+    this.onUp,
+    this.onCancel,
+  });
+
+  @override
+  bool isPointerAllowed(PointerDownEvent event) {
+    if (event.kind == PointerDeviceKind.stylus ||
+        event.kind == PointerDeviceKind.invertedStylus) {
+      StylusInputFilter.isPalmEvent(event);
+      return true;
+    }
+
+    if (allowFingerDrawing &&
+        event.kind == PointerDeviceKind.touch &&
+        !StylusInputFilter.isPalmEvent(event)) {
+      return true;
+    }
+
+    // رفض لمس الإصبع/راحة اليد حتى يمر مباشرة للـ PdfViewer للتمرير والزوم
+    return false;
+  }
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    super.addAllowedPointer(event);
+    startTrackingPointer(event.pointer, event.transform);
+    resolve(GestureDisposition.accepted);
+    onDown?.call(event);
+  }
+
+  @override
+  void handleEvent(PointerEvent event) {
+    if (event is PointerMoveEvent) {
+      onMove?.call(event);
+    } else if (event is PointerUpEvent) {
+      if (event.kind == PointerDeviceKind.stylus ||
+          event.kind == PointerDeviceKind.invertedStylus) {
+        StylusInputFilter.isPalmEvent(event);
+      }
+      onUp?.call(event);
+      stopTrackingPointer(event.pointer);
+    } else if (event is PointerCancelEvent) {
+      if (event.kind == PointerDeviceKind.stylus ||
+          event.kind == PointerDeviceKind.invertedStylus) {
+        StylusInputFilter.isPalmEvent(event);
+      }
+      onCancel?.call();
+      stopTrackingPointer(event.pointer);
+    }
+  }
+
+  @override
+  String get debugDescription => 'stylus_drawing';
+
+  @override
+  void didStopTrackingLastPointer(int pointer) {}
 }
 
 /// الرسام الهندسي المتقدم لضربات الحبر والأشكال بأوضاع المزج

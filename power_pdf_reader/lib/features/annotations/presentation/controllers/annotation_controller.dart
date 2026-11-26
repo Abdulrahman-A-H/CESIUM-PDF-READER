@@ -12,17 +12,19 @@ class AnnotationState {
   final double activeOpacity;
   final AnnotationBlendMode activeBlendMode;
   final double strokeSizeMultiplier;
+  final bool drawWithFinger; // false = القلم للرسم والإصبع للتمرير والزوم تلقائياً
   final List<PdfAnnotation> annotations;
   final List<InkStroke> inkStrokes;
   final List<dynamic> undoStack; // يحمل كائنات PdfAnnotation أو InkStroke بالتسلسل
 
   const AnnotationState({
-    this.activeTool,
+    this.activeTool = AnnotationType.fountainPen,
     this.activeBrush = BrushType.fountainPen,
     this.activeColor = const Color(0xFFFFEB3B), // أصفر نيون افتراضي
     this.activeOpacity = 1.0,
     this.activeBlendMode = AnnotationBlendMode.multiply,
     this.strokeSizeMultiplier = 1.0,
+    this.drawWithFinger = false,
     this.annotations = const [],
     this.inkStrokes = const [],
     this.undoStack = const [],
@@ -44,6 +46,7 @@ class AnnotationState {
     double? activeOpacity,
     AnnotationBlendMode? activeBlendMode,
     double? strokeSizeMultiplier,
+    bool? drawWithFinger,
     List<PdfAnnotation>? annotations,
     List<InkStroke>? inkStrokes,
     List<dynamic>? undoStack,
@@ -55,6 +58,7 @@ class AnnotationState {
       activeOpacity: activeOpacity ?? this.activeOpacity,
       activeBlendMode: activeBlendMode ?? this.activeBlendMode,
       strokeSizeMultiplier: strokeSizeMultiplier ?? this.strokeSizeMultiplier,
+      drawWithFinger: drawWithFinger ?? this.drawWithFinger,
       annotations: annotations ?? this.annotations,
       inkStrokes: inkStrokes ?? this.inkStrokes,
       undoStack: undoStack ?? this.undoStack,
@@ -96,6 +100,10 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
 
   void setStrokeSizeMultiplier(double multiplier) {
     state = state.copyWith(strokeSizeMultiplier: multiplier);
+  }
+
+  void toggleFingerDrawing() {
+    state = state.copyWith(drawWithFinger: !state.drawWithFinger);
   }
 
   /// إضافة تعليق أو شكل هندسي جديد
