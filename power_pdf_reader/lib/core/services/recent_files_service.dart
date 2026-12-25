@@ -16,16 +16,12 @@ class RecentFilesService {
     for (final raw in rawList) {
       try {
         final info = PdfFileInfo.fromJson(raw);
-        // التحقق من أن الملف ما زال موجوداً في الجهاز
-        if (File(info.path).existsSync()) {
+        if (File(info.path).existsSync() || (info.sourceUri != null && info.sourceUri!.isNotEmpty)) {
           list.add(info);
         }
-      } catch (e) {
-        // تجاهل أي مدخلات تالفة
-      }
+      } catch (_) {}
     }
 
-    // ترتيب بحسب تاريخ آخر فتح (الأحدث أولاً)
     list.sort((a, b) => b.lastOpened.compareTo(a.lastOpened));
     return list;
   }
@@ -34,6 +30,7 @@ class RecentFilesService {
   static Future<void> recordFileOpened({
     required String filePath,
     required String fileName,
+    String? sourceUri,
     int? sizeInBytes,
     int? pageNumber,
     int? totalPages,
@@ -41,19 +38,21 @@ class RecentFilesService {
     final prefs = await SharedPreferences.getInstance();
     List<PdfFileInfo> currentList = await getRecentFiles();
 
-    // حساب حجم الملف إذا لم يتم تمريره
     int actualSize = sizeInBytes ?? 0;
     if (actualSize == 0 && File(filePath).existsSync()) {
       actualSize = File(filePath).lengthSync();
     }
 
-    // إزالة السجل القديم للملف إن وجد
-    currentList.removeWhere((item) => item.path == filePath);
+    currentList.removeWhere(
+      (item) =>
+          item.path == filePath ||
+          (sourceUri != null && sourceUri.isNotEmpty && item.sourceUri == sourceUri),
+    );
 
-    // إضافة السجل المحدث في البداية
     final newEntry = PdfFileInfo(
       path: filePath,
       name: fileName,
+      sourceUri: sourceUri,
       sizeInBytes: actualSize,
       lastOpened: DateTime.now(),
       lastPageNumber: pageNumber ?? 1,
@@ -62,12 +61,10 @@ class RecentFilesService {
 
     currentList.insert(0, newEntry);
 
-    // الاحتفاظ بالحد الأقصى فقط
     if (currentList.length > _maxRecentCount) {
       currentList = currentList.sublist(0, _maxRecentCount);
     }
 
-    // حفظ القائمة
     final List<String> rawList = currentList.map((e) => e.toJson()).toList();
     await prefs.setStringList(_keyRecentFiles, rawList);
   }

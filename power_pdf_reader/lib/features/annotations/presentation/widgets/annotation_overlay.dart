@@ -206,8 +206,13 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
   @override
   Widget build(BuildContext context) {
     final annotState = ref.watch(annotationProvider);
-    final pageAnnotations = annotState.annotations.where((a) => a.pageNumber == widget.pageNumber).toList();
-    final pageInkStrokes = annotState.inkStrokes.where((s) => s.pageNumber == widget.pageNumber).toList();
+    // نتجنب إعادة رسم العناصر المضمنة فعلياً داخل الـ PDF منذ فتحه حتى لا تتضاعف الشفافية فوق طبقة PDFium
+    final pageAnnotations = annotState.annotations
+        .where((a) => a.pageNumber == widget.pageNumber && !annotState.embeddedInPdfIds.contains(a.id))
+        .toList();
+    final pageInkStrokes = annotState.inkStrokes
+        .where((s) => s.pageNumber == widget.pageNumber && !annotState.embeddedInPdfIds.contains(s.id))
+        .toList();
 
     Widget overlay = CustomPaint(
       size: widget.pageSizeOnScreen,

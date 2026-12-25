@@ -4,6 +4,7 @@ import 'dart:convert';
 class PdfFileInfo {
   final String path;
   final String name;
+  final String? sourceUri;
   final int sizeInBytes;
   final DateTime lastOpened;
   final int lastPageNumber;
@@ -12,6 +13,7 @@ class PdfFileInfo {
   const PdfFileInfo({
     required this.path,
     required this.name,
+    this.sourceUri,
     required this.sizeInBytes,
     required this.lastOpened,
     this.lastPageNumber = 1,
@@ -31,6 +33,7 @@ class PdfFileInfo {
     return {
       'path': path,
       'name': name,
+      'sourceUri': sourceUri,
       'sizeInBytes': sizeInBytes,
       'lastOpened': lastOpened.millisecondsSinceEpoch,
       'lastPageNumber': lastPageNumber,
@@ -42,6 +45,7 @@ class PdfFileInfo {
     return PdfFileInfo(
       path: map['path'] ?? '',
       name: map['name'] ?? '',
+      sourceUri: map['sourceUri'] as String?,
       sizeInBytes: map['sizeInBytes'] ?? 0,
       lastOpened: DateTime.fromMillisecondsSinceEpoch(map['lastOpened'] ?? 0),
       lastPageNumber: map['lastPageNumber'] ?? 1,
@@ -57,6 +61,7 @@ class PdfFileInfo {
   PdfFileInfo copyWith({
     String? path,
     String? name,
+    String? sourceUri,
     int? sizeInBytes,
     DateTime? lastOpened,
     int? lastPageNumber,
@@ -65,6 +70,7 @@ class PdfFileInfo {
     return PdfFileInfo(
       path: path ?? this.path,
       name: name ?? this.name,
+      sourceUri: sourceUri ?? this.sourceUri,
       sizeInBytes: sizeInBytes ?? this.sizeInBytes,
       lastOpened: lastOpened ?? this.lastOpened,
       lastPageNumber: lastPageNumber ?? this.lastPageNumber,

@@ -10,21 +10,17 @@ import '../../drawing_engine/domain/models/ink_point.dart';
 /// خدمة الحفظ والتحميل الفوري للتعليقات والرسومات لكل ملف PDF على حدة
 /// تضمن بقاء جميع التعديلات (بما فيها BlendMode و Pressure و BrushType) واسترجاعها فوراً عند إعادة فتح الملف.
 class AnnotationStorageService {
-  static Future<File> _getStorageFile(String pdfPath) async {
+  static Future<File> _getStorageFile(String pdfPath, {String? sourceUri}) async {
     final supportDir = await getApplicationSupportDirectory();
     final annotsDir = Directory(p.join(supportDir.path, 'pdf_annotations'));
     if (!annotsDir.existsSync()) {
       annotsDir.createSync(recursive: true);
     }
 
-    // استخدام معرف ثابت للملف؛ وإذا كان في مجلد الكاش المؤقت نربطه بالاسم والحجم
-    final String rawKey;
-    if (pdfPath.contains('/cache/') && File(pdfPath).existsSync()) {
-      final size = File(pdfPath).lengthSync();
-      rawKey = '${p.basename(pdfPath)}_$size';
-    } else {
-      rawKey = pdfPath;
-    }
+    // استخدام المعرف الثابت: الـ sourceUri (إن وجد) أو المسار الحقيقي للملف (بدون حجم الملف المتغير)
+    final String rawKey = (sourceUri != null && sourceUri.isNotEmpty)
+        ? sourceUri
+        : (pdfPath.contains('/cache/') ? p.basename(pdfPath) : pdfPath);
 
     // تحويل المفتاح إلى اسم ملف آمن (FNV-1a 64-bit hex + basename)
     int hash = 0xcbf29ce484222325;
@@ -39,11 +35,12 @@ class AnnotationStorageService {
   /// حفظ كافة الإضافات وضربات القلم للملف المحدد
   static Future<bool> saveForFile({
     required String pdfPath,
+    String? sourceUri,
     required List<PdfAnnotation> annotations,
     required List<InkStroke> inkStrokes,
   }) async {
     try {
-      final storageFile = await _getStorageFile(pdfPath);
+      final storageFile = await _getStorageFile(pdfPath, sourceUri: sourceUri);
       final payload = {
         'version': 1,
         'pdfPath': pdfPath,
@@ -67,10 +64,11 @@ class AnnotationStorageService {
 
   /// استرجاع الإضافات وضربات القلم المحفوظة للملف عند فتحه
   static Future<({List<PdfAnnotation> annotations, List<InkStroke> inkStrokes})> loadForFile(
-    String pdfPath,
-  ) async {
+    String pdfPath, {
+    String? sourceUri,
+  }) async {
     try {
-      final storageFile = await _getStorageFile(pdfPath);
+      final storageFile = await _getStorageFile(pdfPath, sourceUri: sourceUri);
       if (!storageFile.existsSync()) {
         return (annotations: <PdfAnnotation>[], inkStrokes: <InkStroke>[]);
       }

@@ -1,122 +1,651 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
-import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 import '../domain/models/pdf_annotation.dart';
 import '../../drawing_engine/domain/models/ink_point.dart';
 
+enum PdfSaveErrorCode {
+  none,
+  fileNotFound,
+  encrypted,
+  unsupportedStructure,
+  readOnlyOrPermissionDenied,
+  writeFailed,
+}
+
+class PdfSaveResult {
+  final bool success;
+  final bool modifiedFile;
+  final PdfSaveErrorCode errorCode;
+  final String? errorMessage;
+
+  const PdfSaveResult({
+    required this.success,
+    this.modifiedFile = false,
+    this.errorCode = PdfSaveErrorCode.none,
+    this.errorMessage,
+  });
+
+  factory PdfSaveResult.ok({bool modifiedFile = true}) => PdfSaveResult(
+        success: true,
+        modifiedFile: modifiedFile,
+      );
+
+  factory PdfSaveResult.failure(PdfSaveErrorCode code, String message) => PdfSaveResult(
+        success: false,
+        modifiedFile: false,
+        errorCode: code,
+        errorMessage: message,
+      );
+}
+
+class _XRefEntry {
+  /// 0 = free, 1 = uncompressed at [value1] (gen [value2]), 2 = compressed in ObjStm [value1] at index [value2]
+  final int type;
+  final int value1;
+  final int value2;
+
+  const _XRefEntry(this.type, this.value1, this.value2);
+}
+
+class _ParsedPdfDocument {
+  final Uint8List bytes;
+  final String text;
+  final int lastStartXref;
+  final bool lastSectionIsXRefStream;
+  final int size;
+  final int rootObjNum;
+  final bool isEncrypted;
+  final Map<int, _XRefEntry> xref;
+  final Map<int, Map<int, String>> objStmCache = {};
+
+  _ParsedPdfDocument({
+    required this.bytes,
+    required this.text,
+    required this.lastStartXref,
+    required this.lastSectionIsXRefStream,
+    required this.size,
+    required this.rootObjNum,
+    required this.isEncrypted,
+    required this.xref,
+  });
+}
+
 /// محرك الحفظ التراكمي المباشر في ملف الـ PDF الأصلي (ISO 32000 Incremental Updates)
-/// يربط التعليقات الجديدة بمصفوفة `/Annots` الخاصة بكل صفحة وبقاموس `/Root` في الـ `trailer`
-/// دون إعادة كتابة الملف، مع تجنب تكرار الكائنات أو إتلاف ملفات الـ XRef المضغوطة.
+/// يدعم كلاً من:
+/// 1. ملفات PDF التقليدية (Classic xref + trailer)
+/// 2. ملفات PDF الحديثة 1.5+ (Cross-Reference Streams `/Type /XRef` و Object Streams `/Type /ObjStm` مع PNG/TIFF Predictors)
+/// 3. مصفوفات `/Annots` المباشرة وغير المباشرة (`/Annots 45 0 R`)
+/// 4. إنشاء Appearance Streams (`/AP /N`) قياسية تدعم أوضاع المزج (`/BM /Multiply` وغيرها) لتظهر في كافة القارئات
+/// 5. مزامنة الحذف والممحاة بإزالة المراجع المحذوفة من `/Annots`
 class PdfIncrementalSaver {
-  /// حفظ الإضافات وضربات القلم الجديدة فقط داخل ملف الـ PDF الأصلي
-  static Future<bool> saveIncrementalAnnotations({
+  static final RegExp _cesiumNmRegex = RegExp(r'/NM\s*\(cesium_([^)]+)\)');
+
+  /// استخراج معرفات تعليقات CAESIUM المضمنة فعلياً داخل `/Annots` النشطة في ملف الـ PDF
+  static Future<Set<String>> findEmbeddedCesiumIds(String filePath) async {
+    final file = File(filePath);
+    if (!file.existsSync()) return {};
+    try {
+      final bytes = await file.readAsBytes();
+      final doc = _parsePdf(bytes);
+      if (doc == null || doc.isEncrypted) return {};
+
+      final pageObjNums = _resolvePageObjectNumbers(doc, doc.rootObjNum);
+      final ids = <String>{};
+      for (final pageObjNum in pageObjNums) {
+        final pageBody = _readObjectBody(doc, pageObjNum);
+        if (pageBody == null) continue;
+        final refs = _readPageAnnotRefs(doc, pageBody);
+        for (final ref in refs) {
+          final annotBody = _readObjectBody(doc, ref.objNum);
+          if (annotBody == null) continue;
+          final nmMatch = _cesiumNmRegex.firstMatch(annotBody);
+          if (nmMatch != null) {
+            ids.add(nmMatch.group(1)!);
+          }
+        }
+      }
+      return ids;
+    } catch (e) {
+      debugPrint('PdfIncrementalSaver.findEmbeddedCesiumIds error: $e');
+      return {};
+    }
+  }
+
+  /// حفظ الإضافات وضربات القلم داخل ملف الـ PDF الأصلي مع مزامنة أي عناصر محذوفة
+  static Future<PdfSaveResult> saveIncrementalAnnotations({
     required String filePath,
     required List<PdfAnnotation> newAnnotations,
     List<InkStroke> newInkStrokes = const [],
   }) async {
-    if (newAnnotations.isEmpty && newInkStrokes.isEmpty) return true;
-
     final file = File(filePath);
-    if (!file.existsSync()) return false;
+    if (!file.existsSync()) {
+      return PdfSaveResult.failure(
+        PdfSaveErrorCode.fileNotFound,
+        'ملف الـ PDF غير موجود في المسار المحدد.',
+      );
+    }
+
+    final Uint8List originalBytes;
+    try {
+      originalBytes = await file.readAsBytes();
+    } catch (e) {
+      return PdfSaveResult.failure(
+        PdfSaveErrorCode.readOnlyOrPermissionDenied,
+        'تعذر قراءة ملف الـ PDF. تأكد من منح صلاحية الوصول للملفات.',
+      );
+    }
+
+    final doc = _parsePdf(originalBytes);
+    if (doc == null) {
+      return PdfSaveResult.failure(
+        PdfSaveErrorCode.unsupportedStructure,
+        'تعذر تحليل بنية ملف الـ PDF (قد يكون تالفاً أو بصيغة غير قياسية).',
+      );
+    }
+
+    if (doc.isEncrypted) {
+      return PdfSaveResult.failure(
+        PdfSaveErrorCode.encrypted,
+        'الملف محمي بتشفير أو كلمة مرور ولا يدعم التعديل المباشر.',
+      );
+    }
+
+    final pageObjNums = _resolvePageObjectNumbers(doc, doc.rootObjNum);
+    if (pageObjNums.isEmpty) {
+      return PdfSaveResult.failure(
+        PdfSaveErrorCode.unsupportedStructure,
+        'تعذر العثور على شجرة صفحات المستند داخل ملف الـ PDF.',
+      );
+    }
+
+    final updateBytes = _buildIncrementalUpdate(
+      doc: doc,
+      pageObjNums: pageObjNums,
+      annotations: newAnnotations,
+      inkStrokes: newInkStrokes,
+    );
+
+    if (updateBytes == null) {
+      // لم يتغير أي شيء في الملف مقارنة بما هو محفوظ بداخله بالفعل
+      return PdfSaveResult.ok(modifiedFile: false);
+    }
 
     try {
-      final originalBytes = await file.readAsBytes();
-      final pdfText = latin1.decode(originalBytes, allowInvalid: true);
-
-      // تصفية العناصر التي تم حفظها مسبقاً داخل نفس الملف عبر المعرف الفريد /NM
-      final pendingAnnots = newAnnotations
-          .where((a) => !pdfText.contains('/NM (cesium_${a.id})'))
-          .toList();
-      final pendingStrokes = newInkStrokes
-          .where((s) => !pdfText.contains('/NM (cesium_${s.id})'))
-          .toList();
-
-      if (pendingAnnots.isEmpty && pendingStrokes.isEmpty) {
-        return true;
-      }
-
-      final prevStartXref = _findPreviousStartXref(pdfText);
-      if (prevStartXref <= 0 || prevStartXref >= originalBytes.length) {
-        return false;
-      }
-
-      // التحقق أن الملف يستخدم جدول xref نصي قياسي وليس XRef Stream مضغوطاً
-      final xrefHeaderSlice = pdfText.substring(
-        prevStartXref,
-        (prevStartXref + 32).clamp(0, pdfText.length),
-      );
-      if (!xrefHeaderSlice.trimLeft().startsWith('xref')) {
-        // ملف يستخدم XRef Stream (PDF 1.5+)؛ نتجنب الكتابة النصية لحماية سلامة الملف
-        return false;
-      }
-
-      final trailerInfo = _parseLastTrailer(pdfText);
-      if (trailerInfo == null) return false;
-
-      final pageObjNums = _resolvePageObjectNumbers(pdfText, trailerInfo.rootObjNum);
-      if (pageObjNums.isEmpty) return false;
-
-      final updateBytes = _buildIncrementalUpdate(
-        pdfText: pdfText,
-        startOffset: originalBytes.length,
-        prevStartXref: prevStartXref,
-        trailerInfo: trailerInfo,
-        pageObjNums: pageObjNums,
-        annotations: pendingAnnots,
-        inkStrokes: pendingStrokes,
-      );
-
-      if (updateBytes.isEmpty) return false;
-
       final raf = await file.open(mode: FileMode.append);
-      await raf.writeFrom(updateBytes);
-      await raf.flush();
-      await raf.close();
-      return true;
+      try {
+        await raf.writeFrom(updateBytes);
+        await raf.flush();
+      } finally {
+        await raf.close();
+      }
+      return PdfSaveResult.ok(modifiedFile: true);
+    } on FileSystemException catch (e) {
+      debugPrint('PdfIncrementalSaver FileSystemException: $e');
+      return PdfSaveResult.failure(
+        PdfSaveErrorCode.readOnlyOrPermissionDenied,
+        'الملف في مسار للقراءة فقط أو تنقص التطبيق صلاحية الكتابة على الذاكرة.',
+      );
     } catch (e) {
-      debugPrint('PdfIncrementalSaver error: $e');
-      return false;
+      debugPrint('PdfIncrementalSaver write error: $e');
+      return PdfSaveResult.failure(
+        PdfSaveErrorCode.writeFailed,
+        'فشل حفظ التعديلات في الملف: $e',
+      );
     }
   }
 
-  static int _findPreviousStartXref(String pdfText) {
-    final idx = pdfText.lastIndexOf('startxref');
+  // ---------------------------------------------------------------------------
+  // تحليل بنية الـ PDF (Classic XRef + PDF 1.5+ XRef Streams + ObjStm)
+  // ---------------------------------------------------------------------------
+
+  static _ParsedPdfDocument? _parsePdf(Uint8List bytes) {
+    final text = latin1.decode(bytes, allowInvalid: true);
+    final lastStartXref = _findLastStartXref(text);
+    if (lastStartXref <= 0 || lastStartXref >= bytes.length) {
+      return null;
+    }
+
+    final Map<int, _XRefEntry> xref = {};
+    final Set<int> visitedOffsets = {};
+    int? size;
+    int? rootObjNum;
+    bool isEncrypted = false;
+    bool? lastSectionIsXRefStream;
+
+    int? currentOffset = lastStartXref;
+    while (currentOffset != null && currentOffset > 0 && currentOffset < bytes.length) {
+      if (!visitedOffsets.add(currentOffset)) break;
+      final pos = _skipWhitespace(text, currentOffset);
+      if (pos >= text.length) break;
+
+      if (text.startsWith('xref', pos)) {
+        lastSectionIsXRefStream ??= false;
+        final parsed = _parseClassicXrefSection(text, pos);
+        if (parsed == null) break;
+
+        for (final e in parsed.entries.entries) {
+          xref.putIfAbsent(e.key, () => e.value);
+        }
+        size ??= parsed.size;
+        rootObjNum ??= parsed.rootObjNum;
+        if (parsed.isEncrypted) isEncrypted = true;
+
+        // دعم ملفات Hybrid-Reference التي تحتوي /XRefStm داخل الـ trailer
+        if (parsed.xrefStmOffset != null &&
+            parsed.xrefStmOffset! > 0 &&
+            parsed.xrefStmOffset! < bytes.length &&
+            visitedOffsets.add(parsed.xrefStmOffset!)) {
+          final hybridPos = _skipWhitespace(text, parsed.xrefStmOffset!);
+          final hybrid = _parseXRefStreamSection(bytes, text, hybridPos);
+          if (hybrid != null) {
+            for (final e in hybrid.entries.entries) {
+              xref.putIfAbsent(e.key, () => e.value);
+            }
+          }
+        }
+
+        currentOffset = parsed.prevOffset;
+      } else {
+        lastSectionIsXRefStream ??= true;
+        final parsed = _parseXRefStreamSection(bytes, text, pos);
+        if (parsed == null) break;
+
+        for (final e in parsed.entries.entries) {
+          xref.putIfAbsent(e.key, () => e.value);
+        }
+        size ??= parsed.size;
+        rootObjNum ??= parsed.rootObjNum;
+        if (parsed.isEncrypted) isEncrypted = true;
+
+        currentOffset = parsed.prevOffset;
+      }
+    }
+
+    if (size == null || rootObjNum == null || lastSectionIsXRefStream == null) {
+      return null;
+    }
+
+    return _ParsedPdfDocument(
+      bytes: bytes,
+      text: text,
+      lastStartXref: lastStartXref,
+      lastSectionIsXRefStream: lastSectionIsXRefStream,
+      size: size,
+      rootObjNum: rootObjNum,
+      isEncrypted: isEncrypted,
+      xref: xref,
+    );
+  }
+
+  static int _findLastStartXref(String text) {
+    // البحث في آخر 2048 بايت أولاً لتفادي مسح ملفات ضخمة بالكامل عند الإمكان
+    final searchStart = math.max(0, text.length - 4096);
+    var idx = text.lastIndexOf('startxref');
+    if (idx == -1 && searchStart > 0) {
+      idx = text.lastIndexOf('startxref');
+    }
     if (idx == -1) return 0;
-    final sub = pdfText.substring(idx + 9).trimLeft();
+    final sub = text.substring(idx + 9).trimLeft();
     final match = RegExp(r'^\d+').firstMatch(sub);
     return match != null ? (int.tryParse(match.group(0)!) ?? 0) : 0;
   }
 
-  static ({int size, int rootObjNum})? _parseLastTrailer(String pdfText) {
-    final idx = pdfText.lastIndexOf('trailer');
-    if (idx == -1) return null;
-    final dictEnd = pdfText.indexOf('>>', idx);
-    if (dictEnd == -1) return null;
-    final dict = pdfText.substring(idx, dictEnd + 2);
+  static ({
+    Map<int, _XRefEntry> entries,
+    int? size,
+    int? rootObjNum,
+    int? prevOffset,
+    int? xrefStmOffset,
+    bool isEncrypted,
+  })? _parseClassicXrefSection(String text, int xrefPos) {
+    final trailerIdx = text.indexOf('trailer', xrefPos);
+    if (trailerIdx == -1) return null;
 
+    final xrefChunk = text.substring(xrefPos + 4, trailerIdx);
+    final entries = <int, _XRefEntry>{};
+
+    final tokens = xrefChunk.split(RegExp(r'\r\n|\r|\n'));
+    int? currentObjId;
+    int remainingInSub = 0;
+
+    for (final rawLine in tokens) {
+      final line = rawLine.trim();
+      if (line.isEmpty) continue;
+
+      if (remainingInSub == 0) {
+        final headerMatch = RegExp(r'^(\d+)\s+(\d+)$').firstMatch(line);
+        if (headerMatch != null) {
+          currentObjId = int.parse(headerMatch.group(1)!);
+          remainingInSub = int.parse(headerMatch.group(2)!);
+        }
+      } else {
+        final entryMatch = RegExp(r'^(\d+)\s+(\d+)\s+([nf])').firstMatch(line);
+        if (entryMatch != null && currentObjId != null) {
+          final offset = int.parse(entryMatch.group(1)!);
+          final gen = int.parse(entryMatch.group(2)!);
+          final flag = entryMatch.group(3)!;
+          entries[currentObjId] = _XRefEntry(flag == 'n' ? 1 : 0, offset, gen);
+          currentObjId++;
+          remainingInSub--;
+        }
+      }
+    }
+
+    final dictStart = text.indexOf('<<', trailerIdx);
+    if (dictStart == -1) return null;
+    final dictSpan = _extractBalancedDict(text, dictStart);
+    if (dictSpan == null) return null;
+
+    final dict = dictSpan.content;
     final sizeMatch = RegExp(r'/Size\s+(\d+)').firstMatch(dict);
     final rootMatch = RegExp(r'/Root\s+(\d+)\s+\d+\s+R').firstMatch(dict);
-    if (sizeMatch == null || rootMatch == null) return null;
+    final prevMatch = RegExp(r'/Prev\s+(\d+)').firstMatch(dict);
+    final xrefStmMatch = RegExp(r'/XRefStm\s+(\d+)').firstMatch(dict);
+    final isEncrypted = RegExp(r'/Encrypt\b').hasMatch(dict);
 
     return (
-      size: int.parse(sizeMatch.group(1)!),
-      rootObjNum: int.parse(rootMatch.group(1)!),
+      entries: entries,
+      size: sizeMatch != null ? int.parse(sizeMatch.group(1)!) : null,
+      rootObjNum: rootMatch != null ? int.parse(rootMatch.group(1)!) : null,
+      prevOffset: prevMatch != null ? int.parse(prevMatch.group(1)!) : null,
+      xrefStmOffset: xrefStmMatch != null ? int.parse(xrefStmMatch.group(1)!) : null,
+      isEncrypted: isEncrypted,
     );
   }
 
-  static String? _readObjectBody(String pdfText, int objNum) {
-    final pattern = RegExp('(?:^|\\r|\\n)$objNum\\s+0\\s+obj\\b');
-    final matches = pattern.allMatches(pdfText).toList();
-    if (matches.isEmpty) return null;
-    final start = matches.last.end;
-    final endObj = pdfText.indexOf('endobj', start);
-    if (endObj == -1) return null;
-    return pdfText.substring(start, endObj).trim();
+  static ({
+    Map<int, _XRefEntry> entries,
+    int? size,
+    int? rootObjNum,
+    int? prevOffset,
+    bool isEncrypted,
+  })? _parseXRefStreamSection(Uint8List bytes, String text, int objStart) {
+    final objHeader = RegExp(r'^\d+\s+\d+\s+obj\b').firstMatch(
+      text.substring(objStart, math.min(text.length, objStart + 64)),
+    );
+    if (objHeader == null) return null;
+
+    final dictStart = text.indexOf('<<', objStart + objHeader.end);
+    if (dictStart == -1) return null;
+    final dictSpan = _extractBalancedDict(text, dictStart);
+    if (dictSpan == null) return null;
+
+    final dict = dictSpan.content;
+    if (!RegExp(r'/Type\s*/XRef\b').hasMatch(dict)) return null;
+
+    final sizeMatch = RegExp(r'/Size\s+(\d+)').firstMatch(dict);
+    final rootMatch = RegExp(r'/Root\s+(\d+)\s+\d+\s+R').firstMatch(dict);
+    final prevMatch = RegExp(r'/Prev\s+(\d+)').firstMatch(dict);
+    final wMatch = RegExp(r'/W\s*\[\s*([^\]]+)\]').firstMatch(dict);
+    if (sizeMatch == null || wMatch == null) return null;
+
+    final size = int.parse(sizeMatch.group(1)!);
+    final w = _parseIntList(wMatch.group(1)!);
+    if (w.length < 3) return null;
+
+    final indexMatch = RegExp(r'/Index\s*\[\s*([^\]]+)\]').firstMatch(dict);
+    final indexList = indexMatch != null ? _parseIntList(indexMatch.group(1)!) : <int>[0, size];
+
+    final streamData = _extractAndDecodeStream(bytes, text, dict, dictSpan.end);
+    if (streamData == null) return null;
+
+    final rowSize = w[0] + w[1] + w[2];
+    if (rowSize <= 0) return null;
+
+    final entries = <int, _XRefEntry>{};
+    int cursor = 0;
+
+    for (int i = 0; i + 1 < indexList.length; i += 2) {
+      final startId = indexList[i];
+      final count = indexList[i + 1];
+      for (int k = 0; k < count; k++) {
+        if (cursor + rowSize > streamData.length) break;
+        final f0 = w[0] == 0 ? 1 : _readBigEndianInt(streamData, cursor, w[0]);
+        final f1 = _readBigEndianInt(streamData, cursor + w[0], w[1]);
+        final f2 = _readBigEndianInt(streamData, cursor + w[0] + w[1], w[2]);
+        cursor += rowSize;
+
+        entries[startId + k] = _XRefEntry(f0, f1, f2);
+      }
+    }
+
+    return (
+      entries: entries,
+      size: size,
+      rootObjNum: rootMatch != null ? int.parse(rootMatch.group(1)!) : null,
+      prevOffset: prevMatch != null ? int.parse(prevMatch.group(1)!) : null,
+      isEncrypted: RegExp(r'/Encrypt\b').hasMatch(dict),
+    );
   }
 
-  static List<int> _resolvePageObjectNumbers(String pdfText, int rootObjNum) {
-    final catalogBody = _readObjectBody(pdfText, rootObjNum);
+  static Uint8List? _extractAndDecodeStream(
+    Uint8List bytes,
+    String text,
+    String dict,
+    int dictEnd,
+  ) {
+    final streamPos = text.indexOf('stream', dictEnd);
+    if (streamPos == -1) return null;
+
+    int dataStart = streamPos + 6;
+    if (dataStart < bytes.length && bytes[dataStart] == 0x0D) {
+      dataStart++;
+      if (dataStart < bytes.length && bytes[dataStart] == 0x0A) {
+        dataStart++;
+      }
+    } else if (dataStart < bytes.length && bytes[dataStart] == 0x0A) {
+      dataStart++;
+    }
+
+    int? length;
+    final lenMatch = RegExp(r'/Length\s+(\d+)(?!\s+\d+\s+R)').firstMatch(dict);
+    if (lenMatch != null) {
+      length = int.parse(lenMatch.group(1)!);
+    }
+
+    final Uint8List rawStream;
+    if (length != null && dataStart + length <= bytes.length) {
+      rawStream = Uint8List.sublistView(bytes, dataStart, dataStart + length);
+    } else {
+      final endStreamPos = text.indexOf('endstream', dataStart);
+      if (endStreamPos == -1) return null;
+      int dataEnd = endStreamPos;
+      if (dataEnd > dataStart && bytes[dataEnd - 1] == 0x0A) dataEnd--;
+      if (dataEnd > dataStart && bytes[dataEnd - 1] == 0x0D) dataEnd--;
+      rawStream = Uint8List.sublistView(bytes, dataStart, dataEnd);
+    }
+
+    Uint8List decoded = rawStream;
+    if (RegExp(r'/FlateDecode\b').hasMatch(dict)) {
+      try {
+        decoded = Uint8List.fromList(zlib.decode(rawStream));
+      } catch (e) {
+        debugPrint('FlateDecode error: $e');
+        return null;
+      }
+    }
+
+    final decodeParmsMatch = RegExp(r'/DecodeParms\s*<<([^>]*)>>').firstMatch(dict);
+    if (decodeParmsMatch != null) {
+      final parms = decodeParmsMatch.group(1)!;
+      final predictor = int.tryParse(RegExp(r'/Predictor\s+(\d+)').firstMatch(parms)?.group(1) ?? '') ?? 1;
+      final columns = int.tryParse(RegExp(r'/Columns\s+(\d+)').firstMatch(parms)?.group(1) ?? '') ?? 1;
+      final colors = int.tryParse(RegExp(r'/Colors\s+(\d+)').firstMatch(parms)?.group(1) ?? '') ?? 1;
+      final bpc = int.tryParse(RegExp(r'/BitsPerComponent\s+(\d+)').firstMatch(parms)?.group(1) ?? '') ?? 8;
+
+      if (predictor >= 10) {
+        decoded = _applyPngPredictor(decoded, columns: columns, colors: colors, bpc: bpc);
+      } else if (predictor == 2) {
+        decoded = _applyTiffPredictor(decoded, columns: columns, colors: colors);
+      }
+    }
+
+    return decoded;
+  }
+
+  static Uint8List _applyPngPredictor(
+    Uint8List input, {
+    required int columns,
+    required int colors,
+    required int bpc,
+  }) {
+    final bytesPerPixel = math.max(1, (colors * bpc + 7) ~/ 8);
+    final rowBytes = math.max(1, (columns * colors * bpc + 7) ~/ 8);
+    final stride = rowBytes + 1;
+
+    final out = BytesBuilder(copy: false);
+    var prevRow = Uint8List(rowBytes);
+    int pos = 0;
+
+    while (pos + stride <= input.length) {
+      final filterType = input[pos];
+      final currRow = Uint8List(rowBytes);
+
+      for (int x = 0; x < rowBytes; x++) {
+        final raw = input[pos + 1 + x];
+        final left = x >= bytesPerPixel ? currRow[x - bytesPerPixel] : 0;
+        final up = prevRow[x];
+        final upLeft = x >= bytesPerPixel ? prevRow[x - bytesPerPixel] : 0;
+
+        switch (filterType) {
+          case 0:
+            currRow[x] = raw;
+          case 1:
+            currRow[x] = (raw + left) & 0xFF;
+          case 2:
+            currRow[x] = (raw + up) & 0xFF;
+          case 3:
+            currRow[x] = (raw + ((left + up) >> 1)) & 0xFF;
+          case 4:
+            currRow[x] = (raw + _paethPredictor(left, up, upLeft)) & 0xFF;
+          default:
+            currRow[x] = raw;
+        }
+      }
+
+      out.add(currRow);
+      prevRow = currRow;
+      pos += stride;
+    }
+
+    return out.toBytes();
+  }
+
+  static int _paethPredictor(int a, int b, int c) {
+    final p = a + b - c;
+    final pa = (p - a).abs();
+    final pb = (p - b).abs();
+    final pc = (p - c).abs();
+    if (pa <= pb && pa <= pc) return a;
+    if (pb <= pc) return b;
+    return c;
+  }
+
+  static Uint8List _applyTiffPredictor(
+    Uint8List input, {
+    required int columns,
+    required int colors,
+  }) {
+    final rowBytes = columns * colors;
+    if (rowBytes <= 0) return input;
+    final out = Uint8List.fromList(input);
+    for (int rowStart = 0; rowStart + rowBytes <= out.length; rowStart += rowBytes) {
+      for (int x = colors; x < rowBytes; x++) {
+        out[rowStart + x] = (out[rowStart + x] + out[rowStart + x - colors]) & 0xFF;
+      }
+    }
+    return out;
+  }
+
+  static String? _readObjectBody(_ParsedPdfDocument doc, int objNum) {
+    final entry = doc.xref[objNum];
+    if (entry != null) {
+      if (entry.type == 0) return null;
+      if (entry.type == 2) {
+        return _readCompressedObjectBody(doc, entry.value1, objNum);
+      }
+      if (entry.type == 1 && entry.value1 > 0 && entry.value1 < doc.text.length) {
+        final sliceEnd = math.min(doc.text.length, entry.value1 + 256);
+        final headerMatch = RegExp('^\\s*$objNum\\s+\\d+\\s+obj\\b')
+            .firstMatch(doc.text.substring(entry.value1, sliceEnd));
+        if (headerMatch != null) {
+          final start = entry.value1 + headerMatch.end;
+          final endObj = doc.text.indexOf('endobj', start);
+          if (endObj != -1) {
+            return doc.text.substring(start, endObj).trim();
+          }
+        }
+      }
+    }
+
+    // Fallback: بحث مباشر في النص
+    final pattern = RegExp('(?:^|\\r|\\n)$objNum\\s+\\d+\\s+obj\\b');
+    final matches = pattern.allMatches(doc.text).toList();
+    if (matches.isEmpty) return null;
+    final start = matches.last.end;
+    final endObj = doc.text.indexOf('endobj', start);
+    if (endObj == -1) return null;
+    return doc.text.substring(start, endObj).trim();
+  }
+
+  static String? _readCompressedObjectBody(
+    _ParsedPdfDocument doc,
+    int stmObjNum,
+    int targetObjNum,
+  ) {
+    final cached = doc.objStmCache[stmObjNum];
+    if (cached != null) {
+      return cached[targetObjNum];
+    }
+
+    final stmEntry = doc.xref[stmObjNum];
+    if (stmEntry == null || stmEntry.type != 1) return null;
+
+    final offset = stmEntry.value1;
+    final headerSlice = doc.text.substring(offset, math.min(doc.text.length, offset + 128));
+    final headerMatch = RegExp('^\\s*$stmObjNum\\s+\\d+\\s+obj\\b').firstMatch(headerSlice);
+    if (headerMatch == null) return null;
+
+    final dictStart = doc.text.indexOf('<<', offset + headerMatch.end);
+    if (dictStart == -1) return null;
+    final dictSpan = _extractBalancedDict(doc.text, dictStart);
+    if (dictSpan == null) return null;
+
+    final dict = dictSpan.content;
+    final nMatch = RegExp(r'/N\s+(\d+)').firstMatch(dict);
+    final firstMatch = RegExp(r'/First\s+(\d+)').firstMatch(dict);
+    if (nMatch == null || firstMatch == null) return null;
+
+    final n = int.parse(nMatch.group(1)!);
+    final first = int.parse(firstMatch.group(1)!);
+    final decoded = _extractAndDecodeStream(doc.bytes, doc.text, dict, dictSpan.end);
+    if (decoded == null || first > decoded.length) return null;
+
+    final headerText = latin1.decode(Uint8List.sublistView(decoded, 0, first));
+    final ints = _parseIntList(headerText);
+    final Map<int, String> objMap = {};
+
+    for (int i = 0; i < n && (i * 2 + 1) < ints.length; i++) {
+      final objId = ints[i * 2];
+      final relOffset = ints[i * 2 + 1];
+      final start = first + relOffset;
+      final end = (i + 1 < n && ((i + 1) * 2 + 1) < ints.length)
+          ? first + ints[(i + 1) * 2 + 1]
+          : decoded.length;
+      if (start >= 0 && start <= end && end <= decoded.length) {
+        objMap[objId] = latin1.decode(Uint8List.sublistView(decoded, start, end)).trim();
+      }
+    }
+
+    doc.objStmCache[stmObjNum] = objMap;
+    return objMap[targetObjNum];
+  }
+
+  static List<int> _resolvePageObjectNumbers(_ParsedPdfDocument doc, int rootObjNum) {
+    final catalogBody = _readObjectBody(doc, rootObjNum);
     if (catalogBody == null) return [];
     final pagesMatch = RegExp(r'/Pages\s+(\d+)\s+\d+\s+R').firstMatch(catalogBody);
     if (pagesMatch == null) return [];
@@ -124,21 +653,24 @@ class PdfIncrementalSaver {
 
     final result = <int>[];
     final visited = <int>{};
+
     void walk(int nodeObjNum) {
       if (!visited.add(nodeObjNum)) return;
-      final body = _readObjectBody(pdfText, nodeObjNum);
+      final body = _readObjectBody(doc, nodeObjNum);
       if (body == null) return;
-      if (RegExp(r'/Type\s*/Page\b').hasMatch(body) &&
-          !RegExp(r'/Type\s*/Pages\b').hasMatch(body)) {
-        result.add(nodeObjNum);
-        return;
-      }
-      final kidsMatch = RegExp(r'/Kids\s*\[([^\]]*)\]').firstMatch(body);
-      if (kidsMatch != null) {
-        final refs = RegExp(r'(\d+)\s+\d+\s+R').allMatches(kidsMatch.group(1)!);
+
+      final kidsSpan = _extractTopLevelKeySpan(body, 'Kids');
+      if (kidsSpan != null && kidsSpan.value.startsWith('[')) {
+        final refs = RegExp(r'(\d+)\s+\d+\s+R').allMatches(kidsSpan.value);
         for (final r in refs) {
           walk(int.parse(r.group(1)!));
         }
+        return;
+      }
+
+      if (RegExp(r'/Type\s*/Page\b').hasMatch(body) ||
+          !RegExp(r'/Type\s*/Pages\b').hasMatch(body)) {
+        result.add(nodeObjNum);
       }
     }
 
@@ -146,39 +678,159 @@ class PdfIncrementalSaver {
     return result;
   }
 
-  static Uint8List _buildIncrementalUpdate({
-    required String pdfText,
-    required int startOffset,
-    required int prevStartXref,
-    required ({int size, int rootObjNum}) trailerInfo,
+  static List<({int objNum, int gen})> _readPageAnnotRefs(
+    _ParsedPdfDocument doc,
+    String pageBody,
+  ) {
+    final annotsSpan = _extractTopLevelKeySpan(pageBody, 'Annots');
+    if (annotsSpan == null) return [];
+
+    String? arrayText;
+    if (annotsSpan.value.startsWith('[')) {
+      arrayText = annotsSpan.value;
+    } else {
+      final refMatch = RegExp(r'^(\d+)\s+\d+\s+R$').firstMatch(annotsSpan.value.trim());
+      if (refMatch != null) {
+        final arrObjNum = int.parse(refMatch.group(1)!);
+        arrayText = _readObjectBody(doc, arrObjNum);
+      }
+    }
+
+    if (arrayText == null) return [];
+    return RegExp(r'(\d+)\s+(\d+)\s+R')
+        .allMatches(arrayText)
+        .map((m) => (objNum: int.parse(m.group(1)!), gen: int.parse(m.group(2)!)))
+        .toList();
+  }
+
+  // ---------------------------------------------------------------------------
+  // بناء التحديث التراكمي (Objects + Appearance Streams + XRef/XRefStm)
+  // ---------------------------------------------------------------------------
+
+  static Uint8List? _buildIncrementalUpdate({
+    required _ParsedPdfDocument doc,
     required List<int> pageObjNums,
     required List<PdfAnnotation> annotations,
     required List<InkStroke> inkStrokes,
   }) {
-    final buffer = StringBuffer('\n');
-    int currentOffset = startOffset + 1;
-    int nextObjNum = trailerInfo.size;
+    final activeAnnotMap = {for (final a in annotations) a.id: a};
+    final activeInkMap = {for (final s in inkStrokes) s.id: s};
 
+    final Map<int, List<PdfAnnotation>> annotsByPage = {};
+    for (final a in annotations) {
+      if (a.pageNumber >= 1 && a.pageNumber <= pageObjNums.length) {
+        annotsByPage.putIfAbsent(a.pageNumber, () => []).add(a);
+      }
+    }
+
+    final Map<int, List<InkStroke>> strokesByPage = {};
+    for (final s in inkStrokes) {
+      if (s.pageNumber >= 1 && s.pageNumber <= pageObjNums.length) {
+        strokesByPage.putIfAbsent(s.pageNumber, () => []).add(s);
+      }
+    }
+
+    final builder = BytesBuilder(copy: false);
+    void writeAscii(String s) {
+      builder.add(latin1.encode(s));
+    }
+
+    writeAscii('\n');
+    int nextObjNum = math.max(doc.size, (doc.xref.keys.isEmpty ? 0 : doc.xref.keys.reduce(math.max)) + 1);
     final Map<int, int> updatedEntries = {};
-    final Map<int, List<int>> newAnnotsPerPage = {};
+    bool anyPageModified = false;
 
-    // 1. بناء كائنات الأشكال الهندسية وربطها برقم كائن الصفحة /P
-    for (final annot in annotations) {
-      if (annot.pageNumber < 1 || annot.pageNumber > pageObjNums.length) continue;
-      final pageObjNum = pageObjNums[annot.pageNumber - 1];
-      final objNum = nextObjNum++;
-      updatedEntries[objNum] = currentOffset;
-      newAnnotsPerPage.putIfAbsent(pageObjNum, () => []).add(objNum);
+    for (int pageIndex = 0; pageIndex < pageObjNums.length; pageIndex++) {
+      final pageNumber = pageIndex + 1;
+      final pageObjNum = pageObjNums[pageIndex];
+      final pageBody = _readObjectBody(doc, pageObjNum);
+      if (pageBody == null) continue;
 
-      final r = (annot.color.red / 255.0).toStringAsFixed(3);
-      final g = (annot.color.green / 255.0).toStringAsFixed(3);
-      final b = (annot.color.blue / 255.0).toStringAsFixed(3);
-      final ca = annot.opacity.toStringAsFixed(2);
-      final rect = annot.pdfRect;
-      final rectStr =
-          '${rect.left.toStringAsFixed(2)} ${rect.bottom.toStringAsFixed(2)} ${rect.right.toStringAsFixed(2)} ${rect.top.toStringAsFixed(2)}';
+      final existingRefs = _readPageAnnotRefs(doc, pageBody);
+      final List<String> finalRefs = [];
+      final Set<String> alreadyEmbeddedIds = {};
+      bool pageModified = false;
 
-      final objStr = '''$objNum 0 obj
+      for (final ref in existingRefs) {
+        final annotBody = _readObjectBody(doc, ref.objNum);
+        final nmMatch = annotBody != null ? _cesiumNmRegex.firstMatch(annotBody) : null;
+        if (nmMatch != null) {
+          final cesiumId = nmMatch.group(1)!;
+          if (activeAnnotMap.containsKey(cesiumId) || activeInkMap.containsKey(cesiumId)) {
+            finalRefs.add('${ref.objNum} ${ref.gen} R');
+            alreadyEmbeddedIds.add(cesiumId);
+          } else {
+            // عنصر محذوف بالممحاة أو التراجع: تتم إزالته من مصفوفة /Annots
+            pageModified = true;
+          }
+        } else {
+          finalRefs.add('${ref.objNum} ${ref.gen} R');
+        }
+      }
+
+      // إضافة الأشكال والمستطيلات الجديدة مع Appearance Stream قياسي
+      for (final annot in annotsByPage[pageNumber] ?? const <PdfAnnotation>[]) {
+        if (alreadyEmbeddedIds.contains(annot.id)) continue;
+        pageModified = true;
+
+        final apObjNum = nextObjNum++;
+        final annotObjNum = nextObjNum++;
+
+        final llx = math.min(annot.pdfRect.left, annot.pdfRect.right);
+        final lly = math.min(annot.pdfRect.top, annot.pdfRect.bottom);
+        final urx = math.max(annot.pdfRect.left, annot.pdfRect.right);
+        final ury = math.max(annot.pdfRect.top, annot.pdfRect.bottom);
+        final w = math.max(1.0, urx - llx);
+        final h = math.max(1.0, ury - lly);
+
+        final r = (annot.color.red / 255.0).toStringAsFixed(3);
+        final g = (annot.color.green / 255.0).toStringAsFixed(3);
+        final b = (annot.color.blue / 255.0).toStringAsFixed(3);
+        final ca = annot.opacity.toStringAsFixed(2);
+        final bmName = annot.blendMode.pdfExtGStateName;
+
+        final String apContent;
+        if (annot.isFilled) {
+          apContent =
+              'q\n/GS1 gs\n$r $g $b rg\n0 0 ${w.toStringAsFixed(2)} ${h.toStringAsFixed(2)} re\nf\nQ\n';
+        } else {
+          final sw = annot.strokeWidth.clamp(0.5, math.max(0.5, math.min(w, h) / 2));
+          final inset = sw / 2.0;
+          apContent =
+              'q\n/GS1 gs\n$r $g $b RG\n${sw.toStringAsFixed(2)} w\n${inset.toStringAsFixed(2)} ${inset.toStringAsFixed(2)} ${(w - sw).toStringAsFixed(2)} ${(h - sw).toStringAsFixed(2)} re\nS\nQ\n';
+        }
+
+        updatedEntries[apObjNum] = doc.bytes.length + builder.length;
+        writeAscii('''$apObjNum 0 obj
+<<
+  /Type /XObject
+  /Subtype /Form
+  /FormType 1
+  /BBox [0 0 ${w.toStringAsFixed(2)} ${h.toStringAsFixed(2)}]
+  /Matrix [1 0 0 1 0 0]
+  /Resources <<
+    /ExtGState <<
+      /GS1 <<
+        /Type /ExtGState
+        /BM $bmName
+        /CA $ca
+        /ca $ca
+      >>
+    >>
+  >>
+  /Length ${apContent.length}
+>>
+stream
+${apContent}endstream
+endobj
+''');
+
+        final rectStr =
+            '${llx.toStringAsFixed(2)} ${lly.toStringAsFixed(2)} ${urx.toStringAsFixed(2)} ${ury.toStringAsFixed(2)}';
+        final borderW = annot.isFilled ? '0' : annot.strokeWidth.toStringAsFixed(1);
+
+        updatedEntries[annotObjNum] = doc.bytes.length + builder.length;
+        writeAscii('''$annotObjNum 0 obj
 <<
   /Type /Annot
   /Subtype /Square
@@ -186,46 +838,94 @@ class PdfIncrementalSaver {
   /P $pageObjNum 0 R
   /Rect [$rectStr]
   /C [$r $g $b]
-  /IC [$r $g $b]
+  ${annot.isFilled ? '/IC [$r $g $b]' : ''}
   /CA $ca
   /F 4
-  /BS << /W 1 /S /S >>
+  /BS << /W $borderW /S /S >>
+  /AP << /N $apObjNum 0 R >>
+>>
+endobj
+''');
+
+        finalRefs.add('$annotObjNum 0 R');
+      }
+
+      // إضافة ضربات القلم الحر الجديدة مع Appearance Stream مضلع مطابق لحساسية الضغط
+      for (final stroke in strokesByPage[pageNumber] ?? const <InkStroke>[]) {
+        if (alreadyEmbeddedIds.contains(stroke.id)) continue;
+        if (stroke.points.isEmpty) continue;
+        pageModified = true;
+
+        final apObjNum = nextObjNum++;
+        final annotObjNum = nextObjNum++;
+
+        double minX = stroke.points.first.x;
+        double maxX = stroke.points.first.x;
+        double minY = stroke.points.first.y;
+        double maxY = stroke.points.first.y;
+        for (final pt in stroke.points) {
+          minX = math.min(minX, pt.x);
+          maxX = math.max(maxX, pt.x);
+          minY = math.min(minY, pt.y);
+          maxY = math.max(maxY, pt.y);
+        }
+
+        final pad = math.max(2.0, stroke.strokeWidth);
+        final llx = minX - pad;
+        final lly = minY - pad;
+        final urx = maxX + pad;
+        final ury = maxY + pad;
+        final w = math.max(2.0, urx - llx);
+        final h = math.max(2.0, ury - lly);
+
+        final r = (stroke.color.red / 255.0).toStringAsFixed(3);
+        final g = (stroke.color.green / 255.0).toStringAsFixed(3);
+        final b = (stroke.color.blue / 255.0).toStringAsFixed(3);
+        final ca = stroke.opacity.toStringAsFixed(2);
+        final bmName = stroke.blendMode == BlendMode.multiply ? '/Multiply' : '/Normal';
+
+        final apContent = _buildInkAppearanceContent(
+          stroke: stroke,
+          originX: llx,
+          originY: lly,
+          r: r,
+          g: g,
+          b: b,
+        );
+
+        updatedEntries[apObjNum] = doc.bytes.length + builder.length;
+        writeAscii('''$apObjNum 0 obj
+<<
+  /Type /XObject
+  /Subtype /Form
+  /FormType 1
+  /BBox [0 0 ${w.toStringAsFixed(2)} ${h.toStringAsFixed(2)}]
+  /Matrix [1 0 0 1 0 0]
   /Resources <<
     /ExtGState <<
       /GS1 <<
         /Type /ExtGState
-        /BM ${annot.blendMode.pdfExtGStateName}
+        /BM $bmName
         /CA $ca
+        /ca $ca
       >>
     >>
   >>
+  /Length ${apContent.length}
 >>
+stream
+${apContent}endstream
 endobj
-''';
-      buffer.write(objStr);
-      currentOffset += objStr.length;
-    }
+''');
 
-    // 2. بناء كائنات ضربات القلم الحر /Subtype /Ink
-    for (final stroke in inkStrokes) {
-      if (stroke.pageNumber < 1 || stroke.pageNumber > pageObjNums.length) continue;
-      final pageObjNum = pageObjNums[stroke.pageNumber - 1];
-      final objNum = nextObjNum++;
-      updatedEntries[objNum] = currentOffset;
-      newAnnotsPerPage.putIfAbsent(pageObjNum, () => []).add(objNum);
+        final rectStr =
+            '${llx.toStringAsFixed(2)} ${lly.toStringAsFixed(2)} ${urx.toStringAsFixed(2)} ${ury.toStringAsFixed(2)}';
+        final inkPointsStr = stroke.points
+            .map((p) => '${p.x.toStringAsFixed(2)} ${p.y.toStringAsFixed(2)}')
+            .join(' ');
 
-      final r = (stroke.color.red / 255.0).toStringAsFixed(3);
-      final g = (stroke.color.green / 255.0).toStringAsFixed(3);
-      final b = (stroke.color.blue / 255.0).toStringAsFixed(3);
-      final ca = stroke.opacity.toStringAsFixed(2);
-      final bounds = stroke.boundingBox;
-      final rectStr =
-          '${bounds.left.toStringAsFixed(2)} ${bounds.bottom.toStringAsFixed(2)} ${bounds.right.toStringAsFixed(2)} ${bounds.top.toStringAsFixed(2)}';
-      final inkPointsStr = stroke.points
-          .map((p) => '${p.x.toStringAsFixed(2)} ${p.y.toStringAsFixed(2)}')
-          .join(' ');
-
-      final objStr = '''$objNum 0 obj
+        updatedEntries[annotObjNum] = doc.bytes.length + builder.length;
+        writeAscii('''$annotObjNum 0 obj
 <<
   /Type /Annot
   /Subtype /Ink
@@ -237,73 +937,484 @@ endobj
   /CA $ca
   /F 4
   /BS << /W ${stroke.strokeWidth.toStringAsFixed(1)} /S /S >>
+  /AP << /N $apObjNum 0 R >>
 >>
 endobj
-''';
-      buffer.write(objStr);
-      currentOffset += objStr.length;
-    }
+''');
 
-    if (updatedEntries.isEmpty) return Uint8List(0);
-
-    // 3. تحديث كائن كل صفحة متأثرة بإضافة مراجع التعليقات الجديدة إلى /Annots
-    for (final entry in newAnnotsPerPage.entries) {
-      final pageObjNum = entry.key;
-      final newRefs = entry.value.map((id) => '$id 0 R').join(' ');
-      final existingBody = _readObjectBody(pdfText, pageObjNum);
-      if (existingBody == null) continue;
-
-      final String updatedBody;
-      final annotsInline = RegExp(r'/Annots\s*\[([^\]]*)\]');
-      if (annotsInline.hasMatch(existingBody)) {
-        updatedBody = existingBody.replaceFirstMapped(annotsInline, (m) {
-          final prev = m.group(1)!.trim();
-          return prev.isEmpty ? '/Annots [$newRefs]' : '/Annots [$prev $newRefs]';
-        });
-      } else {
-        final insertPos = existingBody.lastIndexOf('>>');
-        if (insertPos == -1) continue;
-        updatedBody =
-            '${existingBody.substring(0, insertPos)}  /Annots [$newRefs]\n${existingBody.substring(insertPos)}';
+        finalRefs.add('$annotObjNum 0 R');
       }
 
-      updatedEntries[pageObjNum] = currentOffset;
-      final pageStr = '$pageObjNum 0 obj\n$updatedBody\nendobj\n';
-      buffer.write(pageStr);
-      currentOffset += pageStr.length;
+      if (pageModified) {
+        anyPageModified = true;
+        final updatedPageBody = _replacePageAnnots(pageBody, finalRefs);
+        if (updatedPageBody == null) continue;
+
+        updatedEntries[pageObjNum] = doc.bytes.length + builder.length;
+        writeAscii('$pageObjNum 0 obj\n$updatedPageBody\nendobj\n');
+      }
     }
 
-    // 4. كتابة جدول المراجع XRef بأقسام فرعية مرتبة حسب أرقام الكائنات
-    final xrefStart = currentOffset;
-    buffer.write('xref\n');
-    final sortedIds = updatedEntries.keys.toList()..sort();
-    int i = 0;
-    while (i < sortedIds.length) {
-      final startId = sortedIds[i];
-      int count = 1;
-      while (i + count < sortedIds.length && sortedIds[i + count] == startId + count) {
-        count++;
-      }
-      buffer.write('$startId $count\n');
-      for (int k = 0; k < count; k++) {
-        final paddedOffset = updatedEntries[startId + k]!.toString().padLeft(10, '0');
-        buffer.write('$paddedOffset 00000 n \n');
-      }
-      i += count;
+    if (!anyPageModified || updatedEntries.isEmpty) {
+      return null;
     }
 
-    // 5. كتابة الـ Trailer مع /Root و /Prev
-    buffer.write('''trailer
+    final xrefStart = doc.bytes.length + builder.length;
+
+    if (doc.lastSectionIsXRefStream) {
+      // كتابة /Type /XRef Stream متوافق مع PDF 1.5+
+      final xrefObjNum = nextObjNum++;
+      updatedEntries[xrefObjNum] = xrefStart;
+
+      final sortedIds = updatedEntries.keys.toList()..sort();
+      final List<int> indexPairs = [];
+      final rawXrefData = BytesBuilder(copy: false);
+
+      int i = 0;
+      while (i < sortedIds.length) {
+        final startId = sortedIds[i];
+        int count = 1;
+        while (i + count < sortedIds.length && sortedIds[i + count] == startId + count) {
+          count++;
+        }
+        indexPairs.add(startId);
+        indexPairs.add(count);
+
+        for (int k = 0; k < count; k++) {
+          final offset = updatedEntries[startId + k]!;
+          // W = [1 8 2] -> type=1 (1 byte), offset (8 bytes big-endian), gen=0 (2 bytes)
+          rawXrefData.addByte(1);
+          final bd = ByteData(8)..setUint64(0, offset, Endian.big);
+          rawXrefData.add(bd.buffer.asUint8List());
+          rawXrefData.addByte(0);
+          rawXrefData.addByte(0);
+        }
+        i += count;
+      }
+
+      final compressedXref = Uint8List.fromList(zlib.encode(rawXrefData.toBytes()));
+      final indexStr = indexPairs.join(' ');
+
+      writeAscii('''$xrefObjNum 0 obj
+<<
+  /Type /XRef
+  /Size $nextObjNum
+  /Root ${doc.rootObjNum} 0 R
+  /Prev ${doc.lastStartXref}
+  /W [1 8 2]
+  /Index [$indexStr]
+  /Filter /FlateDecode
+  /Length ${compressedXref.length}
+>>
+stream
+''');
+      builder.add(compressedXref);
+      writeAscii('''
+endstream
+endobj
+startxref
+$xrefStart
+%%EOF
+''');
+    } else {
+      // كتابة Classic xref table + trailer
+      writeAscii('xref\n');
+      final sortedIds = updatedEntries.keys.toList()..sort();
+      int i = 0;
+      while (i < sortedIds.length) {
+        final startId = sortedIds[i];
+        int count = 1;
+        while (i + count < sortedIds.length && sortedIds[i + count] == startId + count) {
+          count++;
+        }
+        writeAscii('$startId $count\n');
+        for (int k = 0; k < count; k++) {
+          final paddedOffset = updatedEntries[startId + k]!.toString().padLeft(10, '0');
+          writeAscii('$paddedOffset 00000 n \n');
+        }
+        i += count;
+      }
+
+      writeAscii('''trailer
 <<
   /Size $nextObjNum
-  /Root ${trailerInfo.rootObjNum} 0 R
-  /Prev $prevStartXref
+  /Root ${doc.rootObjNum} 0 R
+  /Prev ${doc.lastStartXref}
 >>
 startxref
 $xrefStart
 %%EOF
 ''');
+    }
 
-    return Uint8List.fromList(latin1.encode(buffer.toString()));
+    return builder.toBytes();
+  }
+
+  /// توليد مسار الحبر المتغير السماكة داخل الـ Form XObject ليظهر مطابقاً للوحة الرسم في جميع القارئات
+  static String _buildInkAppearanceContent({
+    required InkStroke stroke,
+    required double originX,
+    required double originY,
+    required String r,
+    required String g,
+    required String b,
+  }) {
+    final pts = stroke.points;
+    final sb = StringBuffer('q\n/GS1 gs\n$r $g $b rg\n');
+
+    if (pts.length == 1) {
+      final cx = pts.first.x - originX;
+      final cy = pts.first.y - originY;
+      final radius = math.max(0.5, (stroke.strokeWidth * (0.5 + pts.first.pressure * 0.5)) / 2.0);
+      const k = 0.5522847498;
+      final kr = radius * k;
+      sb.writeln('${(cx + radius).toStringAsFixed(2)} ${cy.toStringAsFixed(2)} m');
+      sb.writeln(
+        '${(cx + radius).toStringAsFixed(2)} ${(cy + kr).toStringAsFixed(2)} ${(cx + kr).toStringAsFixed(2)} ${(cy + radius).toStringAsFixed(2)} ${cx.toStringAsFixed(2)} ${(cy + radius).toStringAsFixed(2)} c',
+      );
+      sb.writeln(
+        '${(cx - kr).toStringAsFixed(2)} ${(cy + radius).toStringAsFixed(2)} ${(cx - radius).toStringAsFixed(2)} ${(cy + kr).toStringAsFixed(2)} ${(cx - radius).toStringAsFixed(2)} ${cy.toStringAsFixed(2)} c',
+      );
+      sb.writeln(
+        '${(cx - radius).toStringAsFixed(2)} ${(cy - kr).toStringAsFixed(2)} ${(cx - kr).toStringAsFixed(2)} ${(cy - radius).toStringAsFixed(2)} ${cx.toStringAsFixed(2)} ${(cy - radius).toStringAsFixed(2)} c',
+      );
+      sb.writeln(
+        '${(cx + kr).toStringAsFixed(2)} ${(cy - radius).toStringAsFixed(2)} ${(cx + radius).toStringAsFixed(2)} ${(cy - kr).toStringAsFixed(2)} ${(cx + radius).toStringAsFixed(2)} ${cy.toStringAsFixed(2)} c',
+      );
+      sb.writeln('h\nf\nQ');
+      return sb.toString();
+    }
+
+    final leftPoints = <Offset>[];
+    final rightPoints = <Offset>[];
+
+    for (int i = 0; i < pts.length; i++) {
+      final current = pts[i];
+      final prev = i > 0 ? pts[i - 1] : current;
+      final next = i < pts.length - 1 ? pts[i + 1] : current;
+
+      double dx = next.x - prev.x;
+      double dy = next.y - prev.y;
+      if (dx == 0 && dy == 0) dx = 1.0;
+
+      final len = math.sqrt(dx * dx + dy * dy);
+      final nx = -dy / len;
+      final ny = dx / len;
+
+      final pressureFactor = 0.3 + (current.pressure * (1.0 - stroke.brushType.thinning + 0.7));
+      final halfWidth = (stroke.strokeWidth * pressureFactor) / 2.0;
+
+      final cx = current.x - originX;
+      final cy = current.y - originY;
+      leftPoints.add(Offset(cx + nx * halfWidth, cy + ny * halfWidth));
+      rightPoints.add(Offset(cx - nx * halfWidth, cy - ny * halfWidth));
+    }
+
+    Offset prevStart = leftPoints.first;
+    sb.writeln('${prevStart.dx.toStringAsFixed(2)} ${prevStart.dy.toStringAsFixed(2)} m');
+
+    for (int i = 0; i < leftPoints.length - 1; i++) {
+      final p0 = leftPoints[i];
+      final p1 = leftPoints[i + 1];
+      final mid = Offset((p0.dx + p1.dx) / 2, (p0.dy + p1.dy) / 2);
+      final cp1 = prevStart + (p0 - prevStart) * (2.0 / 3.0);
+      final cp2 = mid + (p0 - mid) * (2.0 / 3.0);
+      sb.writeln(
+        '${cp1.dx.toStringAsFixed(2)} ${cp1.dy.toStringAsFixed(2)} ${cp2.dx.toStringAsFixed(2)} ${cp2.dy.toStringAsFixed(2)} ${mid.dx.toStringAsFixed(2)} ${mid.dy.toStringAsFixed(2)} c',
+      );
+      prevStart = mid;
+    }
+    sb.writeln('${leftPoints.last.dx.toStringAsFixed(2)} ${leftPoints.last.dy.toStringAsFixed(2)} l');
+    sb.writeln('${rightPoints.last.dx.toStringAsFixed(2)} ${rightPoints.last.dy.toStringAsFixed(2)} l');
+
+    prevStart = rightPoints.last;
+    for (int i = rightPoints.length - 1; i > 0; i--) {
+      final p0 = rightPoints[i];
+      final p1 = rightPoints[i - 1];
+      final mid = Offset((p0.dx + p1.dx) / 2, (p0.dy + p1.dy) / 2);
+      final cp1 = prevStart + (p0 - prevStart) * (2.0 / 3.0);
+      final cp2 = mid + (p0 - mid) * (2.0 / 3.0);
+      sb.writeln(
+        '${cp1.dx.toStringAsFixed(2)} ${cp1.dy.toStringAsFixed(2)} ${cp2.dx.toStringAsFixed(2)} ${cp2.dy.toStringAsFixed(2)} ${mid.dx.toStringAsFixed(2)} ${mid.dy.toStringAsFixed(2)} c',
+      );
+      prevStart = mid;
+    }
+    sb.writeln('${rightPoints.first.dx.toStringAsFixed(2)} ${rightPoints.first.dy.toStringAsFixed(2)} l');
+    sb.writeln('h\nf\nQ');
+    return sb.toString();
+  }
+
+  static String? _replacePageAnnots(String pageBody, List<String> finalRefs) {
+    final annotsSpan = _extractTopLevelKeySpan(pageBody, 'Annots');
+    final newAnnotsEntry = finalRefs.isEmpty ? '' : '/Annots [${finalRefs.join(' ')}]';
+
+    if (annotsSpan != null) {
+      final before = pageBody.substring(0, annotsSpan.keyStart);
+      final after = pageBody.substring(annotsSpan.valueEnd);
+      if (newAnnotsEntry.isEmpty) {
+        return '$before$after';
+      }
+      return '$before$newAnnotsEntry$after';
+    }
+
+    if (newAnnotsEntry.isEmpty) return pageBody;
+
+    final insertPos = pageBody.lastIndexOf('>>');
+    if (insertPos == -1) return null;
+    return '${pageBody.substring(0, insertPos)}  $newAnnotsEntry\n${pageBody.substring(insertPos)}';
+  }
+
+  // ---------------------------------------------------------------------------
+  // أدوات مساعدة لقراءة القواميس والمصفوفات في PDF بأمان
+  // ---------------------------------------------------------------------------
+
+  static int _skipWhitespace(String text, int pos) {
+    while (pos < text.length) {
+      final c = text.codeUnitAt(pos);
+      if (c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D || c == 0x0C || c == 0x00) {
+        pos++;
+      } else {
+        break;
+      }
+    }
+    return pos;
+  }
+
+  static List<int> _parseIntList(String raw) {
+    return RegExp(r'-?\d+')
+        .allMatches(raw)
+        .map((m) => int.parse(m.group(0)!))
+        .toList();
+  }
+
+  static int _readBigEndianInt(Uint8List data, int offset, int length) {
+    int val = 0;
+    for (int i = 0; i < length; i++) {
+      val = (val << 8) | data[offset + i];
+    }
+    return val;
+  }
+
+  static ({String content, int end})? _extractBalancedDict(String text, int startIdx) {
+    if (startIdx + 1 >= text.length ||
+        text[startIdx] != '<' ||
+        text[startIdx + 1] != '<') {
+      return null;
+    }
+    int depth = 0;
+    int parenDepth = 0;
+    int i = startIdx;
+
+    while (i < text.length) {
+      final ch = text[i];
+      if (parenDepth > 0) {
+        if (ch == r'\') {
+          i += 2;
+          continue;
+        } else if (ch == '(') {
+          parenDepth++;
+        } else if (ch == ')') {
+          parenDepth--;
+        }
+        i++;
+        continue;
+      }
+
+      if (ch == '(') {
+        parenDepth = 1;
+        i++;
+      } else if (ch == '<' && i + 1 < text.length && text[i + 1] == '<') {
+        depth++;
+        i += 2;
+      } else if (ch == '>' && i + 1 < text.length && text[i + 1] == '>') {
+        depth--;
+        i += 2;
+        if (depth == 0) {
+          return (content: text.substring(startIdx, i), end: i);
+        }
+      } else {
+        i++;
+      }
+    }
+    return null;
+  }
+
+  static ({int keyStart, int valueEnd, String value})? _extractTopLevelKeySpan(
+    String dictBody,
+    String keyName,
+  ) {
+    final dictStart = dictBody.indexOf('<<');
+    if (dictStart == -1) return null;
+
+    int dictDepth = 0;
+    int arrayDepth = 0;
+    int parenDepth = 0;
+    int i = dictStart;
+    final targetKey = '/$keyName';
+
+    while (i < dictBody.length) {
+      final ch = dictBody[i];
+
+      if (parenDepth > 0) {
+        if (ch == r'\') {
+          i += 2;
+          continue;
+        } else if (ch == '(') {
+          parenDepth++;
+        } else if (ch == ')') {
+          parenDepth--;
+        }
+        i++;
+        continue;
+      }
+
+      if (ch == '(') {
+        parenDepth = 1;
+        i++;
+        continue;
+      }
+
+      if (ch == '%') {
+        while (i < dictBody.length && dictBody[i] != '\n' && dictBody[i] != '\r') {
+          i++;
+        }
+        continue;
+      }
+
+      if (ch == '<' && i + 1 < dictBody.length && dictBody[i + 1] == '<') {
+        dictDepth++;
+        i += 2;
+        continue;
+      }
+      if (ch == '>' && i + 1 < dictBody.length && dictBody[i + 1] == '>') {
+        dictDepth--;
+        i += 2;
+        if (dictDepth <= 0) break;
+        continue;
+      }
+      if (ch == '[') {
+        arrayDepth++;
+        i++;
+        continue;
+      }
+      if (ch == ']') {
+        arrayDepth--;
+        i++;
+        continue;
+      }
+
+      if (dictDepth == 1 && arrayDepth == 0 && ch == '/') {
+        if (dictBody.startsWith(targetKey, i)) {
+          final afterKey = i + targetKey.length;
+          if (afterKey < dictBody.length && _isPdfDelimiterOrSpace(dictBody.codeUnitAt(afterKey))) {
+            final valStart = _skipWhitespace(dictBody, afterKey);
+            final valEnd = _findValueEnd(dictBody, valStart);
+            if (valEnd != null) {
+              return (
+                keyStart: i,
+                valueEnd: valEnd,
+                value: dictBody.substring(valStart, valEnd),
+              );
+            }
+          }
+        }
+      }
+
+      i++;
+    }
+    return null;
+  }
+
+  static bool _isPdfDelimiterOrSpace(int code) {
+    return code == 0x20 ||
+        code == 0x09 ||
+        code == 0x0A ||
+        code == 0x0D ||
+        code == 0x0C ||
+        code == 0x00 ||
+        code == 0x2F || // /
+        code == 0x5B || // [
+        code == 0x5D || // ]
+        code == 0x3C || // <
+        code == 0x3E || // >
+        code == 0x28 || // (
+        code == 0x29; // )
+  }
+
+  static int? _findValueEnd(String text, int start) {
+    if (start >= text.length) return null;
+    final ch = text[start];
+
+    if (ch == '[') {
+      int depth = 0;
+      int paren = 0;
+      int i = start;
+      while (i < text.length) {
+        final c = text[i];
+        if (paren > 0) {
+          if (c == r'\') {
+            i += 2;
+            continue;
+          } else if (c == '(') {
+            paren++;
+          } else if (c == ')') {
+            paren--;
+          }
+          i++;
+          continue;
+        }
+        if (c == '(') {
+          paren = 1;
+        } else if (c == '[') {
+          depth++;
+        } else if (c == ']') {
+          depth--;
+          if (depth == 0) return i + 1;
+        }
+        i++;
+      }
+      return null;
+    }
+
+    if (ch == '<' && start + 1 < text.length && text[start + 1] == '<') {
+      return _extractBalancedDict(text, start)?.end;
+    }
+
+    if (ch == '<') {
+      final close = text.indexOf('>', start + 1);
+      return close != -1 ? close + 1 : null;
+    }
+
+    if (ch == '(') {
+      int paren = 1;
+      int i = start + 1;
+      while (i < text.length) {
+        if (text[i] == r'\') {
+          i += 2;
+          continue;
+        } else if (text[i] == '(') {
+          paren++;
+        } else if (text[i] == ')') {
+          paren--;
+          if (paren == 0) return i + 1;
+        }
+        i++;
+      }
+      return null;
+    }
+
+    // التحقق من مرجع غير مباشر مثل "45 0 R"
+    final refMatch = RegExp(r'^\d+\s+\d+\s+R\b').firstMatch(text.substring(start));
+    if (refMatch != null) {
+      return start + refMatch.end;
+    }
+
+    // قيمة مفردة مثل /Name أو رقم أو null
+    int i = start;
+    if (text[i] == '/') i++;
+    while (i < text.length && !_isPdfDelimiterOrSpace(text.codeUnitAt(i))) {
+      i++;
+    }
+    return i;
   }
 }
