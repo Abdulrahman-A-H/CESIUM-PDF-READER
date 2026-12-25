@@ -50,6 +50,7 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
   int _totalPages = 0;
   bool _isDocumentLoaded = false;
   bool _showToolbar = true;
+  bool _toolbarAtTop = false;
   bool _isExiting = false;
   PageContentType _currentPageType = PageContentType.scannedRaster;
 
@@ -412,79 +413,83 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
               ),
           ],
         ),
-        body: Column(
+        body: Stack(
           children: [
-            Expanded(
-              child: Stack(
-                children: [
-                  (() {
-                    Widget viewer = PdfViewer.file(
-                      widget.filePath,
-                      key: ValueKey('pdf_${widget.filePath}_${annotState.pdfReloadTrigger}'),
-                      controller: _pdfController,
-                      initialPageNumber: annotState.pdfReloadTrigger > 0
-                          ? _currentPage
-                          : widget.initialPage,
-                      params: PdfViewerParams(
-                        enableTextSelection: !annotState.isDrawingActive,
-                        pageOverlaysBuilder: (context, pageRect, page) {
-                          return [
-                            Positioned.fill(
-                              child: AnnotationOverlay(
-                                pageNumber: page.pageNumber,
-                                pageSizeOnScreen: pageRect.size,
-                                originalPdfPageSize: Size(page.width, page.height),
-                              ),
-                            ),
-                          ];
-                        },
-                        onViewerReady: (document, controller) async {
-                          setState(() {
-                            _document = document;
-                            _totalPages = document.pages.length;
-                            _isDocumentLoaded = true;
-                          });
-
-                          _loadOutline(document);
-
-                          if (document.pages.isNotEmpty) {
-                            final initialIdx =
-                                (_currentPage - 1).clamp(0, document.pages.length - 1);
-                            final type = await PageTypeDetector.detectPageType(
-                              documentPath: widget.filePath,
-                              page: document.pages[initialIdx],
-                            );
-                            if (mounted) {
-                              setState(() => _currentPageType = type);
-                            }
-                          }
-                        },
-                        onPageChanged: _onPageChanged,
+            (() {
+              Widget viewer = PdfViewer.file(
+                widget.filePath,
+                key: ValueKey('pdf_${widget.filePath}_${annotState.pdfReloadTrigger}'),
+                controller: _pdfController,
+                initialPageNumber: annotState.pdfReloadTrigger > 0
+                    ? _currentPage
+                    : widget.initialPage,
+                params: PdfViewerParams(
+                  enableTextSelection: !annotState.isDrawingActive,
+                  pageOverlaysBuilder: (context, pageRect, page) {
+                    return [
+                      Positioned.fill(
+                        child: AnnotationOverlay(
+                          pageNumber: page.pageNumber,
+                          pageSizeOnScreen: pageRect.size,
+                          originalPdfPageSize: Size(page.width, page.height),
+                        ),
                       ),
-                    );
-                    if (activeFilter != null) {
-                      viewer = ColorFiltered(colorFilter: activeFilter, child: viewer);
-                    }
-                    // ترك أحداث الإصبع (التمرير والتكبير والتصغير) تمر بحرية كاملة لـ PdfViewer،
-                    // بينما يتم عزل الكتابة بالقلم وحجب راحة اليد داخل طبقة AnnotationOverlay فقط.
-                    return viewer;
-                  })(),
-                  FastScrollerThumb(
-                    currentPage: _currentPage,
-                    totalPages: _totalPages,
-                    onJumpToPage: (page, {bool animate = true}) {
-                      if (_pdfController.isReady && page >= 1 && page <= _totalPages) {
-                        _pdfController.goToPage(
-                          pageNumber: page,
-                          duration: animate ? const Duration(milliseconds: 200) : Duration.zero,
-                        );
+                    ];
+                  },
+                  onViewerReady: (document, controller) async {
+                    setState(() {
+                      _document = document;
+                      _totalPages = document.pages.length;
+                      _isDocumentLoaded = true;
+                    });
+
+                    _loadOutline(document);
+
+                    if (document.pages.isNotEmpty) {
+                      final initialIdx =
+                          (_currentPage - 1).clamp(0, document.pages.length - 1);
+                      final type = await PageTypeDetector.detectPageType(
+                        documentPath: widget.filePath,
+                        page: document.pages[initialIdx],
+                      );
+                      if (mounted) {
+                        setState(() => _currentPageType = type);
                       }
-                    },
-                  ),
-                ],
-              ),
+                    }
+                  },
+                  onPageChanged: _onPageChanged,
+                ),
+              );
+              if (activeFilter != null) {
+                viewer = ColorFiltered(colorFilter: activeFilter, child: viewer);
+              }
+              // ترك أحداث الإصبع (التمرير والتكبير والتصغير) تمر بحرية كاملة لـ PdfViewer،
+              // بينما يتم عزل الكتابة بالقلم وحجب راحة اليد داخل طبقة AnnotationOverlay فقط.
+              return viewer;
+            })(),
+            FastScrollerThumb(
+              currentPage: _currentPage,
+              totalPages: _totalPages,
+              onJumpToPage: (page, {bool animate = true}) {
+                if (_pdfController.isReady && page >= 1 && page <= _totalPages) {
+                  _pdfController.goToPage(
+                    pageNumber: page,
+                    duration: animate ? const Duration(milliseconds: 200) : Duration.zero,
+                  );
+                }
+              },
             ),
-            if (_showToolbar) const DockedAnnotationToolbar(),
+            if (_showToolbar)
+              Align(
+                alignment: _toolbarAtTop
+                    ? Alignment.topCenter
+                    : Alignment.bottomCenter,
+                child: DockedAnnotationToolbar(
+                  isAtTop: _toolbarAtTop,
+                  onTogglePosition: () =>
+                      setState(() => _toolbarAtTop = !_toolbarAtTop),
+                ),
+              ),
           ],
         ),
       ),

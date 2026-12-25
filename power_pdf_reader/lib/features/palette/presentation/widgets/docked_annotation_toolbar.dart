@@ -6,9 +6,16 @@ import 'package:power_pdf_reader/features/annotations/presentation/widgets/blend
 import 'advanced_color_picker_sheet.dart';
 import 'animated_tool_item.dart';
 
-/// شريط الأدوات المركّز أسفل الشاشة مع لوحات خيارات منبثقة لكل أداة
+/// شريط أدوات عائم ومضغوط مع إمكانية نقله بين أعلى وأسفل الصفحة
 class DockedAnnotationToolbar extends ConsumerWidget {
-  const DockedAnnotationToolbar({super.key});
+  final bool isAtTop;
+  final VoidCallback? onTogglePosition;
+
+  const DockedAnnotationToolbar({
+    super.key,
+    this.isAtTop = false,
+    this.onTogglePosition,
+  });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -26,139 +33,188 @@ class DockedAnnotationToolbar extends ConsumerWidget {
       }
     }
 
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        // لوحة خيارات الأداة المنبثقة فوق الشريط مباشرة
-        if (openPanel == AnnotationType.ballpoint)
-          _PenOptionsPanel(
-            color: state.penColor,
-            thickness: state.penThickness,
-            onColorChanged: notifier.setPenColor,
-            onThicknessChanged: notifier.setPenThickness,
-            onClose: () => ref.read(openToolPanelProvider.notifier).state = null,
-          )
-        else if (openPanel == AnnotationType.highlightRect)
-          _HighlighterOptionsPanel(
-            color: state.highlighterColor,
-            opacity: state.highlighterOpacity,
-            blendMode: state.activeBlendMode,
-            onColorChanged: notifier.setHighlighterColor,
-            onOpacityChanged: notifier.setHighlighterOpacity,
-            onBlendModeChanged: notifier.setBlendMode,
-            onClose: () => ref.read(openToolPanelProvider.notifier).state = null,
-          ),
+    Widget? optionsPanel;
+    if (openPanel == AnnotationType.ballpoint) {
+      optionsPanel = _PenOptionsPanel(
+        color: state.penColor,
+        thickness: state.penThickness,
+        onColorChanged: notifier.setPenColor,
+        onThicknessChanged: notifier.setPenThickness,
+        onClose: () => ref.read(openToolPanelProvider.notifier).state = null,
+      );
+    } else if (openPanel == AnnotationType.highlightRect) {
+      optionsPanel = _HighlighterOptionsPanel(
+        color: state.highlighterColor,
+        opacity: state.highlighterOpacity,
+        blendMode: state.activeBlendMode,
+        onColorChanged: notifier.setHighlighterColor,
+        onOpacityChanged: notifier.setHighlighterOpacity,
+        onBlendModeChanged: notifier.setBlendMode,
+        onClose: () => ref.read(openToolPanelProvider.notifier).state = null,
+      );
+    }
 
-        // الشريط الرئيسي النظيف (صف واحد مركّز)
-        Container(
-          decoration: BoxDecoration(
-            color: const Color(0xFF1E1E1E),
-            border: Border(
-              top: BorderSide(color: Colors.white.withOpacity(0.1), width: 1),
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withOpacity(0.35),
-                blurRadius: 12,
-                offset: const Offset(0, -3),
+    final bar = Container(
+      margin: const EdgeInsets.symmetric(horizontal: 10),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1E1E1E).withOpacity(0.95),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.white.withOpacity(0.12), width: 1),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.35),
+            blurRadius: 12,
+            offset: Offset(0, isAtTop ? 3 : -3),
+          ),
+        ],
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              // 1. التصفح وتحديد النص بالإصبع (مع استمرار عمل القلم تلقائياً)
+              AnimatedToolItem(
+                icon: Icons.pan_tool_outlined,
+                tooltip: 'تصفح وتحديد النص بالإصبع (والكتابة بالستايلس تلقائياً)',
+                isSelected: !state.isDrawingActive,
+                activeColor: const Color(0xFF2979FF),
+                onTap: () {
+                  ref.read(openToolPanelProvider.notifier).state = null;
+                  notifier.selectTool(null);
+                },
               ),
+              const SizedBox(width: 6),
+
+              // 2. التظليل المستطيل مع أوضاع المزج (Rectangle Highlighter)
+              _ToolBadgeButton(
+                icon: Icons.highlight_alt_rounded,
+                label: 'تظليل',
+                badgeColor: state.highlighterColor,
+                subLabel: state.activeBlendMode.name.toUpperCase(),
+                isSelected: state.activeTool == AnnotationType.highlightRect,
+                isPanelOpen: openPanel == AnnotationType.highlightRect,
+                isAtTop: isAtTop,
+                onTap: () => toggleToolWithPanel(AnnotationType.highlightRect),
+              ),
+              const SizedBox(width: 6),
+
+              // 3. القلم العادي فائق الاستجابة (Zero-Latency Pen)
+              _ToolBadgeButton(
+                icon: Icons.edit_rounded,
+                label: 'قلم',
+                badgeColor: state.penColor,
+                subLabel: state.penThickness.toStringAsFixed(1),
+                isSelected: state.activeTool == AnnotationType.ballpoint,
+                isPanelOpen: openPanel == AnnotationType.ballpoint,
+                isAtTop: isAtTop,
+                onTap: () => toggleToolWithPanel(AnnotationType.ballpoint),
+              ),
+              const SizedBox(width: 6),
+
+              // 4. أداة التحديد الحر منخفضة الكمون (Zero-Latency Lasso)
+              AnimatedToolItem(
+                icon: Icons.gesture_rounded,
+                tooltip: 'تحديد حر (Lasso)',
+                isSelected: state.activeTool == AnnotationType.lasso,
+                activeColor: const Color(0xFF2979FF),
+                onTap: () {
+                  ref.read(openToolPanelProvider.notifier).state = null;
+                  notifier.selectTool(AnnotationType.lasso);
+                },
+              ),
+
+              const SizedBox(width: 6),
+              Container(height: 20, width: 1, color: Colors.white12),
+              const SizedBox(width: 6),
+
+              // تبديل الرسم بالإصبع (مغلق افتراضياً: الإصبع للتمرير والزوم والستايلس للكتابة)
+              AnimatedToolItem(
+                icon: Icons.touch_app_rounded,
+                tooltip: state.drawWithFinger
+                    ? 'الرسم بالإصبع مفعّل'
+                    : 'فصل تلقائي: الإصبع للتمرير والزوم، والقلم للكتابة',
+                isSelected: state.drawWithFinger,
+                activeColor: const Color(0xFF00E676),
+                onTap: notifier.toggleFingerDrawing,
+              ),
+
+              const SizedBox(width: 4),
+
+              // تراجع / إعادة مضغوطين
+              IconButton(
+                icon: const Icon(Icons.undo_rounded, size: 18),
+                tooltip: 'تراجع',
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+                visualDensity: VisualDensity.compact,
+                color: state.canUndo ? Colors.white : Colors.white24,
+                onPressed: state.canUndo ? notifier.undo : null,
+              ),
+              IconButton(
+                icon: const Icon(Icons.redo_rounded, size: 18),
+                tooltip: 'إعادة',
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+                visualDensity: VisualDensity.compact,
+                color: state.canRedo ? Colors.white : Colors.white24,
+                onPressed: state.canRedo ? notifier.redo : null,
+              ),
+
+              if (onTogglePosition != null) ...[
+                const SizedBox(width: 2),
+                Container(height: 20, width: 1, color: Colors.white12),
+                const SizedBox(width: 2),
+                IconButton(
+                  icon: Icon(
+                    isAtTop
+                        ? Icons.vertical_align_bottom_rounded
+                        : Icons.vertical_align_top_rounded,
+                    size: 18,
+                  ),
+                  tooltip: isAtTop
+                      ? 'نقل الشريط لأسفل الصفحة'
+                      : 'نقل الشريط لأعلى الصفحة',
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+                  visualDensity: VisualDensity.compact,
+                  color: Colors.white70,
+                  onPressed: onTogglePosition,
+                ),
+              ],
             ],
           ),
-          child: SafeArea(
-            top: false,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    // 1. التصفح وتحديد النص بالإصبع (مع استمرار عمل القلم تلقائياً)
-                    AnimatedToolItem(
-                      icon: Icons.pan_tool_outlined,
-                      tooltip: 'تصفح وتحديد النص بالإصبع (والكتابة بالستايلس تلقائياً)',
-                      isSelected: !state.isDrawingActive,
-                      activeColor: const Color(0xFF2979FF),
-                      onTap: () {
-                        ref.read(openToolPanelProvider.notifier).state = null;
-                        notifier.selectTool(null);
-                      },
-                    ),
-                    const SizedBox(width: 10),
-
-                    // 2. التظليل المستطيل مع أوضاع المزج (Rectangle Highlighter)
-                    _ToolBadgeButton(
-                      icon: Icons.highlight_alt_rounded,
-                      label: 'تظليل',
-                      badgeColor: state.highlighterColor,
-                      subLabel: state.activeBlendMode.name.toUpperCase(),
-                      isSelected: state.activeTool == AnnotationType.highlightRect,
-                      isPanelOpen: openPanel == AnnotationType.highlightRect,
-                      onTap: () => toggleToolWithPanel(AnnotationType.highlightRect),
-                    ),
-                    const SizedBox(width: 10),
-
-                    // 3. القلم العادي فائق الاستجابة (Zero-Latency Pen)
-                    _ToolBadgeButton(
-                      icon: Icons.edit_rounded,
-                      label: 'قلم',
-                      badgeColor: state.penColor,
-                      subLabel: state.penThickness.toStringAsFixed(1),
-                      isSelected: state.activeTool == AnnotationType.ballpoint,
-                      isPanelOpen: openPanel == AnnotationType.ballpoint,
-                      onTap: () => toggleToolWithPanel(AnnotationType.ballpoint),
-                    ),
-                    const SizedBox(width: 10),
-
-                    // 4. أداة التحديد الحر منخفضة الكمون (Zero-Latency Lasso)
-                    AnimatedToolItem(
-                      icon: Icons.gesture_rounded,
-                      tooltip: 'تحديد حر (Lasso)',
-                      isSelected: state.activeTool == AnnotationType.lasso,
-                      activeColor: const Color(0xFF2979FF),
-                      onTap: () {
-                        ref.read(openToolPanelProvider.notifier).state = null;
-                        notifier.selectTool(AnnotationType.lasso);
-                      },
-                    ),
-
-                    const SizedBox(width: 12),
-                    Container(height: 24, width: 1, color: Colors.white12),
-                    const SizedBox(width: 12),
-
-                    // تبديل الرسم بالإصبع (مغلق افتراضياً: الإصبع للتمرير والزوم والستايلس للكتابة)
-                    AnimatedToolItem(
-                      icon: Icons.touch_app_rounded,
-                      tooltip: state.drawWithFinger
-                          ? 'الرسم بالإصبع مفعّل'
-                          : 'فصل تلقائي: الإصبع للتمرير والزوم، والقلم للكتابة',
-                      isSelected: state.drawWithFinger,
-                      activeColor: const Color(0xFF00E676),
-                      onTap: notifier.toggleFingerDrawing,
-                    ),
-
-                    const SizedBox(width: 8),
-
-                    // تراجع / إعادة
-                    IconButton(
-                      icon: const Icon(Icons.undo_rounded, size: 20),
-                      tooltip: 'تراجع',
-                      color: state.canUndo ? Colors.white : Colors.white24,
-                      onPressed: state.canUndo ? notifier.undo : null,
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.redo_rounded, size: 20),
-                      tooltip: 'إعادة',
-                      color: state.canRedo ? Colors.white : Colors.white24,
-                      onPressed: state.canRedo ? notifier.redo : null,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
         ),
-      ],
+      ),
+    );
+
+    return SafeArea(
+      top: isAtTop,
+      bottom: !isAtTop,
+      child: Padding(
+        padding: EdgeInsets.only(top: isAtTop ? 8 : 0, bottom: isAtTop ? 0 : 8),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: isAtTop
+              ? [
+                  bar,
+                  if (optionsPanel != null) ...[
+                    const SizedBox(height: 6),
+                    optionsPanel,
+                  ],
+                ]
+              : [
+                  if (optionsPanel != null) ...[
+                    optionsPanel,
+                    const SizedBox(height: 6),
+                  ],
+                  bar,
+                ],
+        ),
+      ),
     );
   }
 }
@@ -170,6 +226,7 @@ class _ToolBadgeButton extends StatelessWidget {
   final Color badgeColor;
   final bool isSelected;
   final bool isPanelOpen;
+  final bool isAtTop;
   final VoidCallback onTap;
 
   const _ToolBadgeButton({
@@ -179,27 +236,36 @@ class _ToolBadgeButton extends StatelessWidget {
     required this.badgeColor,
     required this.isSelected,
     required this.isPanelOpen,
+    required this.isAtTop,
     required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
+    final arrowIcon = isAtTop
+        ? (isPanelOpen
+            ? Icons.keyboard_arrow_up_rounded
+            : Icons.keyboard_arrow_down_rounded)
+        : (isPanelOpen
+            ? Icons.keyboard_arrow_down_rounded
+            : Icons.keyboard_arrow_up_rounded);
+
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(10),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 160),
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
         decoration: BoxDecoration(
           color: isSelected
               ? badgeColor.withOpacity(0.18)
               : Colors.white.withOpacity(0.05),
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(10),
           border: Border.all(
             color: isSelected
                 ? badgeColor.withOpacity(0.9)
                 : Colors.white.withOpacity(0.08),
-            width: 1.4,
+            width: 1.2,
           ),
         ),
         child: Row(
@@ -207,10 +273,10 @@ class _ToolBadgeButton extends StatelessWidget {
           children: [
             Icon(
               icon,
-              size: 19,
+              size: 17,
               color: isSelected ? badgeColor : Colors.white70,
             ),
-            const SizedBox(width: 6),
+            const SizedBox(width: 5),
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
@@ -218,7 +284,7 @@ class _ToolBadgeButton extends StatelessWidget {
                 Text(
                   label,
                   style: TextStyle(
-                    fontSize: 12,
+                    fontSize: 11,
                     fontWeight: FontWeight.bold,
                     color: isSelected ? Colors.white : Colors.white70,
                   ),
@@ -226,19 +292,17 @@ class _ToolBadgeButton extends StatelessWidget {
                 Text(
                   subLabel,
                   style: TextStyle(
-                    fontSize: 9,
+                    fontSize: 8.5,
                     color: isSelected ? badgeColor : Colors.white38,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
               ],
             ),
-            const SizedBox(width: 4),
+            const SizedBox(width: 2),
             Icon(
-              isPanelOpen
-                  ? Icons.keyboard_arrow_down_rounded
-                  : Icons.keyboard_arrow_up_rounded,
-              size: 16,
+              arrowIcon,
+              size: 14,
               color: isSelected ? Colors.white70 : Colors.white38,
             ),
           ],
