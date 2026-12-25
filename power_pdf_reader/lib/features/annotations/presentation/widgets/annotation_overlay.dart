@@ -126,6 +126,10 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
 
   @override
   void dispose() {
+    if (_activePointerId != null) {
+      StylusInputFilter.releasePointer(_activePointerId!);
+      _activePointerId = null;
+    }
     _liveNotifier.dispose();
     super.dispose();
   }
@@ -973,7 +977,7 @@ class _StylusDrawingGestureRecognizer extends OneSequenceGestureRecognizer {
   bool isPointerAllowed(PointerDownEvent event) {
     if (event.kind == PointerDeviceKind.stylus ||
         event.kind == PointerDeviceKind.invertedStylus) {
-      StylusInputFilter.isPalmEvent(event);
+      StylusInputFilter.trackPointer(event);
       return true;
     }
 
@@ -997,18 +1001,22 @@ class _StylusDrawingGestureRecognizer extends OneSequenceGestureRecognizer {
   @override
   void handleEvent(PointerEvent event) {
     if (event is PointerMoveEvent) {
+      if (event.kind == PointerDeviceKind.stylus ||
+          event.kind == PointerDeviceKind.invertedStylus) {
+        StylusInputFilter.trackPointer(event);
+      }
       onMove?.call(event);
     } else if (event is PointerUpEvent) {
       if (event.kind == PointerDeviceKind.stylus ||
           event.kind == PointerDeviceKind.invertedStylus) {
-        StylusInputFilter.isPalmEvent(event);
+        StylusInputFilter.trackPointer(event);
       }
       onUp?.call(event);
       stopTrackingPointer(event.pointer);
     } else if (event is PointerCancelEvent) {
       if (event.kind == PointerDeviceKind.stylus ||
           event.kind == PointerDeviceKind.invertedStylus) {
-        StylusInputFilter.isPalmEvent(event);
+        StylusInputFilter.trackPointer(event);
       }
       onCancel?.call();
       stopTrackingPointer(event.pointer);

@@ -1,42 +1,63 @@
-import 'dart:ui';
 import 'package:flutter/gestures.dart';
 
-/// نظام رفض راحة اليد التلقائي وتمييز نوع المؤشر (Hardware Palm Rejection Engine)
+/// نظام رفض راحة اليد التلقائي وتمييز نوع المؤشر (Stylus-First Palm Rejection Engine)
+///
+/// يعتمد على نوع المؤشر الفعلي (PointerDeviceKind.stylus / invertedStylus)
+/// مع مهلة أمان تلقائية حتى لا يتجمد اللمس أبداً إذا ضاع حدث Up/Cancel،
+/// وبدون الاعتماد على عتبة radiusMajor الثابتة التي تختلف بين شاشات الأجهزة
+/// (مثل Huawei MatePad) وتتسبب في ابتلاع لمسات الإصبع والتكبير.
 class StylusInputFilter {
-  static final Set<int> _activeStylusPointers = <int>{};
-  static DateTime? _lastStylusHoverAt;
+  static final Map<int, DateTime> _activeStylusPointers = <int, DateTime>{};
   static DateTime? _lastStylusUpAt;
 
-  static const double _maxPalmContactRadius = 26.0; // عتبة مساحة لمس اليد
-  static const Duration _hoverPalmGracePeriod = Duration(milliseconds: 280);
-  static const Duration _postStrokePalmGracePeriod = Duration(milliseconds: 180);
+  /// إذا لم يصل حدث Move/Up للقلم خلال هذه المدة يُعتبر المؤشر منتهياً تلقائياً
+  static const Duration _stylusActiveTimeout = Duration(milliseconds: 500);
 
-  /// تتبع قرب وحالة القلم الرقمي (لمس أو تحويم فوق الشاشة)
+  /// مهلة قصيرة بعد رفع القلم لمنع تحرك الصفحة بسبب اتكاء راحة اليد لحظة الرفع
+  static const Duration _postStrokePalmGracePeriod = Duration(milliseconds: 120);
+
+  static void _pruneExpired(DateTime now) {
+    _activeStylusPointers.removeWhere(
+      (_, lastSeen) => now.difference(lastSeen) > _stylusActiveTimeout,
+    );
+  }
+
+  /// تتبع حالة القلم الرقمي النشط (Down / Move / Up / Cancel)
   static void trackPointer(PointerEvent event) {
     if (event.kind != PointerDeviceKind.stylus &&
         event.kind != PointerDeviceKind.invertedStylus) {
       return;
     }
 
-    if (event is PointerDownEvent) {
-      _activeStylusPointers.add(event.pointer);
-      _lastStylusHoverAt = null;
-    } else if (event is PointerHoverEvent) {
-      _lastStylusHoverAt = DateTime.now();
+    final now = DateTime.now();
+    _pruneExpired(now);
+
+    if (event is PointerDownEvent || event is PointerMoveEvent) {
+      _activeStylusPointers[event.pointer] = now;
     } else if (event is PointerUpEvent || event is PointerCancelEvent) {
       _activeStylusPointers.remove(event.pointer);
+      _lastStylusUpAt = now;
+    }
+  }
+
+  /// تحرير مؤشر قلم معين عند إتلاف طبقة صفحة أثناء الضربة
+  static void releasePointer(int pointerId) {
+    if (_activeStylusPointers.remove(pointerId) != null) {
       _lastStylusUpAt = DateTime.now();
     }
   }
 
-  /// هل القلم يكتب حالياً أو يحوّم فوق الشاشة؟
+  /// مسح كامل للحالة (مثلاً عند إغلاق العارض أو فتح ملف جديد)
+  static void reset() {
+    _activeStylusPointers.clear();
+    _lastStylusUpAt = null;
+  }
+
+  /// هل القلم يكتب فعلياً على الشاشة الآن (أو رُفع للتو خلال مهلة قصيرة)؟
   static bool get isStylusNearOrActive {
-    if (_activeStylusPointers.isNotEmpty) return true;
     final now = DateTime.now();
-    if (_lastStylusHoverAt != null &&
-        now.difference(_lastStylusHoverAt!) <= _hoverPalmGracePeriod) {
-      return true;
-    }
+    _pruneExpired(now);
+    if (_activeStylusPointers.isNotEmpty) return true;
     if (_lastStylusUpAt != null &&
         now.difference(_lastStylusUpAt!) <= _postStrokePalmGracePeriod) {
       return true;
@@ -44,26 +65,21 @@ class StylusInputFilter {
     return false;
   }
 
-  /// فحص ما إذا كان حدث اللمس ناتجاً عن راحة اليد ويجب إهماله
+  /// فحص ما إذا كان حدث اللمس ناتجاً عن راحة اليد أثناء ضربة قلم نشطة
   static bool isPalmEvent(PointerEvent event) {
-    // 1. إذا كان الإدخال من قلم رقمي (Stylus أو Inverted Stylus للممحاة)، فهو مدخل سليم 100%
+    // 1. الإدخال من قلم رقمي (Stylus أو Inverted Stylus للممحاة) مقبول دائماً
     if (event.kind == PointerDeviceKind.stylus ||
         event.kind == PointerDeviceKind.invertedStylus) {
       trackPointer(event);
-      return false; // ليس راحة يد
+      return false;
     }
 
-    // 2. إذا كان القلم الرقمي يكتب أو يحوّم حالياً فوق الشاشة، يتم حجب لمسات الأصابع/راحة اليد المتكئة
+    // 2. رفض لمسات اللمس (الإصبع/راحة اليد) فقط أثناء الكتابة الفعلية بالقلم أو بعدها مباشرة
     if (event.kind == PointerDeviceKind.touch && isStylusNearOrActive) {
-      return true; // حجب راحة اليد
+      return true;
     }
 
-    // 3. فحص مساحة التلامس السطحي (Contact Radius): راحة اليد تغطي مساحة أكبر بكثير من سن القلم
-    if (event.radiusMajor > _maxPalmContactRadius) {
-      return true; // حجب راحة اليد
-    }
-
-    // 4. لمس إصبع طبيعي بدون وجود قلم قريب
+    // 3. في غير ذلك، لمسة إصبع طبيعية تمر بحرية كاملة
     return false;
   }
 
@@ -72,7 +88,6 @@ class StylusInputFilter {
     if (event.pressure > 0.0 && event.pressure <= 1.0) {
       return event.pressure;
     }
-    // إذا كان الجهاز لا يرسل قيمة الضغط (لمس عادي)، يتم افتراض قيمة متوسطة 0.5
     return 0.5;
   }
 }

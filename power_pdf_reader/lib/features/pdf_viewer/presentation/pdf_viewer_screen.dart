@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pdfrx/pdfrx.dart';
@@ -75,6 +74,7 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    StylusInputFilter.reset();
     PageTypeDetector.clearCache(widget.filePath);
     super.dispose();
   }
@@ -465,26 +465,9 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
                     if (activeFilter != null) {
                       viewer = ColorFiltered(colorFilter: activeFilter, child: viewer);
                     }
-                    // تمييز القلم عن راحة اليد على مستوى العارض لمنع تحريك الصفحة أثناء اتكاء اليد
-                    return Listener(
-                      behavior: HitTestBehavior.translucent,
-                      onPointerHover: StylusInputFilter.trackPointer,
-                      onPointerDown: StylusInputFilter.trackPointer,
-                      onPointerUp: StylusInputFilter.trackPointer,
-                      onPointerCancel: StylusInputFilter.trackPointer,
-                      child: RawGestureDetector(
-                        behavior: HitTestBehavior.translucent,
-                        gestures: <Type, GestureRecognizerFactory>{
-                          _PalmRejectionGestureRecognizer:
-                              GestureRecognizerFactoryWithHandlers<
-                                  _PalmRejectionGestureRecognizer>(
-                            () => _PalmRejectionGestureRecognizer(),
-                            (_PalmRejectionGestureRecognizer instance) {},
-                          ),
-                        },
-                        child: viewer,
-                      ),
-                    );
+                    // ترك أحداث الإصبع (التمرير والتكبير والتصغير) تمر بحرية كاملة لـ PdfViewer،
+                    // بينما يتم عزل الكتابة بالقلم وحجب راحة اليد داخل طبقة AnnotationOverlay فقط.
+                    return viewer;
                   })(),
                   FastScrollerThumb(
                     currentPage: _currentPage,
@@ -507,34 +490,4 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
       ),
     );
   }
-}
-
-/// مُعرّف رفض راحة اليد على مستوى العارض: يبتلع لمسات راحة اليد فقط أثناء استخدام القلم
-/// ويترك لمسات الإصبع العادية تمر بحرية تامة للتمرير والتكبير
-class _PalmRejectionGestureRecognizer extends OneSequenceGestureRecognizer {
-  @override
-  bool isPointerAllowed(PointerDownEvent event) {
-    return event.kind == PointerDeviceKind.touch &&
-        StylusInputFilter.isPalmEvent(event);
-  }
-
-  @override
-  void addAllowedPointer(PointerDownEvent event) {
-    super.addAllowedPointer(event);
-    startTrackingPointer(event.pointer, event.transform);
-    resolve(GestureDisposition.accepted);
-  }
-
-  @override
-  void handleEvent(PointerEvent event) {
-    if (event is PointerUpEvent || event is PointerCancelEvent) {
-      stopTrackingPointer(event.pointer);
-    }
-  }
-
-  @override
-  String get debugDescription => 'palm_rejection';
-
-  @override
-  void didStopTrackingLastPointer(int pointer) {}
 }
