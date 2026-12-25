@@ -889,18 +889,22 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
     }
 
     final selBox = _liveNotifier.selectionBox!;
-    final pillWidth = 176.0;
-    final pillLeft = selBox.center.dx - pillWidth * 0.5;
-    final clampedLeft = pillLeft.clamp(
-      8.0,
-      math.max(8.0, widget.pageSizeOnScreen.width - pillWidth - 8.0),
-    );
-    final aboveTop = selBox.top - 48.0;
-    final belowTop = (selBox.bottom + 8.0).clamp(
-      8.0,
-      math.max(8.0, widget.pageSizeOnScreen.height - 44.0),
-    );
-    final pillTop = aboveTop >= 8.0 ? aboveTop : belowTop;
+    const pillWidth = 176.0;
+    final double pillLeft = selBox.center.dx - pillWidth * 0.5;
+    final double clampedLeft = pillLeft
+        .clamp(
+          8.0,
+          math.max(8.0, widget.pageSizeOnScreen.width - pillWidth - 8.0),
+        )
+        .toDouble();
+    final double aboveTop = selBox.top - 48.0;
+    final double belowTop = (selBox.bottom + 8.0)
+        .clamp(
+          8.0,
+          math.max(8.0, widget.pageSizeOnScreen.height - 44.0),
+        )
+        .toDouble();
+    final double pillTop = aboveTop >= 8.0 ? aboveTop : belowTop;
 
     return Stack(
       fit: StackFit.expand,

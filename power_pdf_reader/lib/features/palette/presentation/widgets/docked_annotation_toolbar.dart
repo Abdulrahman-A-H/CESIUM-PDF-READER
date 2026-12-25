@@ -307,7 +307,7 @@ class _PenOptionsPanel extends StatelessWidget {
               const SizedBox(width: 10),
               Expanded(
                 child: Container(
-                  height: thickness.clamp(1.0, 12.0),
+                  height: thickness.clamp(1.0, 12.0).toDouble(),
                   decoration: BoxDecoration(
                     color: color,
                     borderRadius: BorderRadius.circular(10),
@@ -393,8 +393,8 @@ class _PenOptionsPanel extends StatelessWidget {
                         ),
                       ),
                       child: Container(
-                        width: (sz * 1.8).clamp(3.0, 16.0),
-                        height: (sz * 1.8).clamp(3.0, 16.0),
+                        width: (sz * 1.8).clamp(3.0, 16.0).toDouble(),
+                        height: (sz * 1.8).clamp(3.0, 16.0).toDouble(),
                         decoration: BoxDecoration(
                           color: isSel ? Colors.amber : Colors.white70,
                           shape: BoxShape.circle,
@@ -411,7 +411,7 @@ class _PenOptionsPanel extends StatelessWidget {
                     thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
                   ),
                   child: Slider(
-                    value: thickness.clamp(0.8, 12.0),
+                    value: thickness.clamp(0.8, 12.0).toDouble(),
                     min: 0.8,
                     max: 12.0,
                     activeColor: color == const Color(0xFF111111) ? Colors.amber : color,
@@ -592,7 +592,7 @@ class _HighlighterOptionsPanel extends StatelessWidget {
                     thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
                   ),
                   child: Slider(
-                    value: opacity.clamp(0.15, 0.95),
+                    value: opacity.clamp(0.15, 0.95).toDouble(),
                     min: 0.15,
                     max: 0.95,
                     activeColor: color,

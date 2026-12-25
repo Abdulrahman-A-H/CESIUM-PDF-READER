@@ -536,7 +536,7 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
   }
 
   void setPenThickness(double thickness) {
-    state = state.copyWith(penThickness: thickness.clamp(0.8, 14.0));
+    state = state.copyWith(penThickness: thickness.clamp(0.8, 14.0).toDouble());
   }
 
   void setHighlighterColor(Color color) {
@@ -547,7 +547,7 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
   }
 
   void setHighlighterOpacity(double opacity) {
-    final clamped = opacity.clamp(0.15, 0.95);
+    final clamped = opacity.clamp(0.15, 0.95).toDouble();
     state = state.copyWith(
       highlighterOpacity: clamped,
       activeOpacity: !state.isInkDrawingActive ? clamped : state.activeOpacity,

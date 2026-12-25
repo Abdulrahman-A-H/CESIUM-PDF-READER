@@ -795,7 +795,9 @@ class PdfIncrementalSaver {
           apContent =
               'q\n/GS1 gs\n$r $g $b rg\n0 0 ${w.toStringAsFixed(2)} ${h.toStringAsFixed(2)} re\nf\nQ\n';
         } else {
-          final sw = annot.strokeWidth.clamp(0.5, math.max(0.5, math.min(w, h) / 2));
+          final sw = annot.strokeWidth
+              .clamp(0.5, math.max(0.5, math.min(w, h) / 2))
+              .toDouble();
           final inset = sw / 2.0;
           apContent =
               'q\n/GS1 gs\n$r $g $b RG\n${sw.toStringAsFixed(2)} w\n${inset.toStringAsFixed(2)} ${inset.toStringAsFixed(2)} ${(w - sw).toStringAsFixed(2)} ${(h - sw).toStringAsFixed(2)} re\nS\nQ\n';
