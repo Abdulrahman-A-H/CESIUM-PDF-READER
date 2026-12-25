@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 class FastScrollerThumb extends StatefulWidget {
   final int currentPage;
   final int totalPages;
-  final ValueChanged<int> onJumpToPage;
+  final void Function(int page, {bool animate}) onJumpToPage;
 
   const FastScrollerThumb({
     super.key,
@@ -21,6 +21,7 @@ class FastScrollerThumb extends StatefulWidget {
 class _FastScrollerThumbState extends State<FastScrollerThumb> {
   bool _isDragging = false;
   double _thumbPositionRatio = 0.0;
+  int? _lastDraggedPage;
 
   @override
   void didUpdateWidget(covariant FastScrollerThumb oldWidget) {
@@ -30,16 +31,53 @@ class _FastScrollerThumbState extends State<FastScrollerThumb> {
     }
   }
 
+  /// تحويل الأرقام العربية/الفارسية إلى أرقام إنجليزية قياسية قبل التحليل
+  int? _parsePageNumber(String raw) {
+    const arabicIndic = '٠١٢٣٤٥٦٧٨٩';
+    const persianIndic = '۰۱۲۳۴۵۶۷۸۹';
+    final buffer = StringBuffer();
+    for (final rune in raw.trim().runes) {
+      final ch = String.fromCharCode(rune);
+      final arabicIdx = arabicIndic.indexOf(ch);
+      if (arabicIdx != -1) {
+        buffer.write(arabicIdx);
+        continue;
+      }
+      final persianIdx = persianIndic.indexOf(ch);
+      if (persianIdx != -1) {
+        buffer.write(persianIdx);
+        continue;
+      }
+      buffer.write(ch);
+    }
+    return int.tryParse(buffer.toString());
+  }
+
   /// فتح نافذة القفز الزجاجية الفخمة (Glassmorphic Jump to Page Dialog)
   void _openJumpDialog(BuildContext context) {
-    final textController = TextEditingController(text: widget.currentPage.toString());
-    double sliderValue = widget.currentPage.toDouble();
+    final initialText = widget.currentPage.toString();
+    final textController = TextEditingController(text: initialText)
+      ..selection = TextSelection(baseOffset: 0, extentOffset: initialText.length);
+    double sliderValue = widget.currentPage.toDouble().clamp(1.0, widget.totalPages.toDouble());
+    String? errorText;
 
-    showDialog(
+    showDialog<void>(
       context: context,
       builder: (ctx) {
         return StatefulBuilder(
           builder: (context, setDialogState) {
+            void submitJump() {
+              final target = _parsePageNumber(textController.text);
+              if (target == null || target < 1 || target > widget.totalPages) {
+                setDialogState(() {
+                  errorText = 'أدخل رقماً بين 1 و ${widget.totalPages}';
+                });
+                return;
+              }
+              Navigator.pop(ctx);
+              widget.onJumpToPage(target, animate: true);
+            }
+
             return BackdropFilter(
               filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
               child: Dialog(
@@ -81,22 +119,28 @@ class _FastScrollerThumbState extends State<FastScrollerThumb> {
                             decoration: BoxDecoration(
                               color: Colors.black.withOpacity(0.3),
                               borderRadius: BorderRadius.circular(12),
-                              border: Border.all(color: Colors.white24),
+                              border: Border.all(
+                                color: errorText != null ? Colors.redAccent : Colors.white24,
+                              ),
                             ),
                             child: TextField(
                               controller: textController,
+                              autofocus: true,
                               keyboardType: TextInputType.number,
+                              textInputAction: TextInputAction.go,
                               textAlign: TextAlign.center,
                               style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
                               decoration: const InputDecoration(border: InputBorder.none),
                               onChanged: (val) {
-                                final parsed = int.tryParse(val);
-                                if (parsed != null && parsed >= 1 && parsed <= widget.totalPages) {
-                                  setDialogState(() {
+                                final parsed = _parsePageNumber(val);
+                                setDialogState(() {
+                                  errorText = null;
+                                  if (parsed != null && parsed >= 1 && parsed <= widget.totalPages) {
                                     sliderValue = parsed.toDouble();
-                                  });
-                                }
+                                  }
+                                });
                               },
+                              onSubmitted: (_) => submitJump(),
                             ),
                           ),
                           const SizedBox(width: 8),
@@ -106,6 +150,13 @@ class _FastScrollerThumbState extends State<FastScrollerThumb> {
                           ),
                         ],
                       ),
+                      if (errorText != null) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          errorText!,
+                          style: const TextStyle(fontSize: 12, color: Colors.redAccent),
+                        ),
+                      ],
                       const SizedBox(height: 16),
                       if (widget.totalPages > 1)
                         SliderTheme(
@@ -117,11 +168,16 @@ class _FastScrollerThumbState extends State<FastScrollerThumb> {
                             value: sliderValue.clamp(1.0, widget.totalPages.toDouble()),
                             min: 1.0,
                             max: widget.totalPages.toDouble(),
-                            divisions: widget.totalPages > 1 ? widget.totalPages - 1 : 1,
+                            divisions: widget.totalPages <= 200 ? widget.totalPages - 1 : null,
                             onChanged: (val) {
+                              final rounded = val.round().toString();
                               setDialogState(() {
+                                errorText = null;
                                 sliderValue = val;
-                                textController.text = val.round().toString();
+                                textController.value = TextEditingValue(
+                                  text: rounded,
+                                  selection: TextSelection.collapsed(offset: rounded.length),
+                                );
                               });
                             },
                           ),
@@ -143,13 +199,7 @@ class _FastScrollerThumbState extends State<FastScrollerThumb> {
                                 foregroundColor: Colors.black,
                                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                               ),
-                              onPressed: () {
-                                final target = int.tryParse(textController.text);
-                                if (target != null && target >= 1 && target <= widget.totalPages) {
-                                  widget.onJumpToPage(target);
-                                }
-                                Navigator.pop(ctx);
-                              },
+                              onPressed: submitJump,
                               child: const Text('انتقال', style: TextStyle(fontWeight: FontWeight.bold)),
                             ),
                           ),
@@ -163,7 +213,7 @@ class _FastScrollerThumbState extends State<FastScrollerThumb> {
           },
         );
       },
-    );
+    ).whenComplete(textController.dispose);
   }
 
   @override
@@ -180,16 +230,25 @@ class _FastScrollerThumbState extends State<FastScrollerThumb> {
       right: 4,
       top: thumbTop,
       child: GestureDetector(
-        onVerticalDragStart: (_) => setState(() => _isDragging = true),
+        onVerticalDragStart: (_) {
+          _lastDraggedPage = widget.currentPage;
+          setState(() => _isDragging = true);
+        },
         onVerticalDragUpdate: (details) {
           setState(() {
             final newTop = (thumbTop - topPadding + details.delta.dy).clamp(0.0, availableTrackHeight);
             _thumbPositionRatio = newTop / availableTrackHeight;
-            final targetPage = (1 + (_thumbPositionRatio * (widget.totalPages - 1))).round();
-            widget.onJumpToPage(targetPage);
           });
+          final targetPage = (1 + (_thumbPositionRatio * (widget.totalPages - 1))).round();
+          if (targetPage != _lastDraggedPage) {
+            _lastDraggedPage = targetPage;
+            widget.onJumpToPage(targetPage, animate: false);
+          }
         },
-        onVerticalDragEnd: (_) => setState(() => _isDragging = false),
+        onVerticalDragEnd: (_) {
+          _lastDraggedPage = null;
+          setState(() => _isDragging = false);
+        },
         onTap: () => _openJumpDialog(context),
         child: Row(
           mainAxisSize: MainAxisSize.min,

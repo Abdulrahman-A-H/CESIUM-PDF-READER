@@ -420,9 +420,12 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
                   FastScrollerThumb(
                     currentPage: _currentPage,
                     totalPages: _totalPages,
-                    onJumpToPage: (page) {
-                      if (_pdfController.isReady) {
-                        _pdfController.goToPage(pageNumber: page);
+                    onJumpToPage: (page, {bool animate = true}) {
+                      if (_pdfController.isReady && page >= 1 && page <= _totalPages) {
+                        _pdfController.goToPage(
+                          pageNumber: page,
+                          duration: animate ? const Duration(milliseconds: 200) : Duration.zero,
+                        );
                       }
                     },
                   ),
