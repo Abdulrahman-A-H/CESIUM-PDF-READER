@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
@@ -84,12 +85,16 @@ class _ParsedPdfDocument {
 class PdfIncrementalSaver {
   static final RegExp _cesiumNmRegex = RegExp(r'/NM\s*\(cesium_([^)]+)\)');
 
-  /// استخراج معرفات تعليقات CAESIUM المضمنة فعلياً داخل `/Annots` النشطة في ملف الـ PDF
-  static Future<Set<String>> findEmbeddedCesiumIds(String filePath) async {
+  /// استخراج معرفات تعليقات CAESIUM المضمنة فعلياً داخل `/Annots` النشطة في ملف الـ PDF (في Isolate خلفي)
+  static Future<Set<String>> findEmbeddedCesiumIds(String filePath) {
+    return Isolate.run(() => _findEmbeddedCesiumIdsSync(filePath));
+  }
+
+  static Set<String> _findEmbeddedCesiumIdsSync(String filePath) {
     final file = File(filePath);
     if (!file.existsSync()) return {};
     try {
-      final bytes = await file.readAsBytes();
+      final bytes = file.readAsBytesSync();
       final doc = _parsePdf(bytes);
       if (doc == null || doc.isEncrypted) return {};
 
@@ -115,12 +120,28 @@ class PdfIncrementalSaver {
     }
   }
 
-  /// حفظ الإضافات وضربات القلم داخل ملف الـ PDF الأصلي مع مزامنة أي عناصر محذوفة
+  /// حفظ الإضافات وضربات القلم داخل ملف الـ PDF الأصلي في Isolate خلفي حتى لا تتجمد الواجهة
   static Future<PdfSaveResult> saveIncrementalAnnotations({
     required String filePath,
     required List<PdfAnnotation> newAnnotations,
     List<InkStroke> newInkStrokes = const [],
-  }) async {
+  }) {
+    final annotsCopy = List<PdfAnnotation>.from(newAnnotations, growable: false);
+    final strokesCopy = List<InkStroke>.from(newInkStrokes, growable: false);
+    return Isolate.run(
+      () => _saveIncrementalAnnotationsSync(
+        filePath: filePath,
+        newAnnotations: annotsCopy,
+        newInkStrokes: strokesCopy,
+      ),
+    );
+  }
+
+  static PdfSaveResult _saveIncrementalAnnotationsSync({
+    required String filePath,
+    required List<PdfAnnotation> newAnnotations,
+    required List<InkStroke> newInkStrokes,
+  }) {
     final file = File(filePath);
     if (!file.existsSync()) {
       return PdfSaveResult.failure(
@@ -131,7 +152,7 @@ class PdfIncrementalSaver {
 
     final Uint8List originalBytes;
     try {
-      originalBytes = await file.readAsBytes();
+      originalBytes = file.readAsBytesSync();
     } catch (e) {
       return PdfSaveResult.failure(
         PdfSaveErrorCode.readOnlyOrPermissionDenied,
@@ -175,12 +196,12 @@ class PdfIncrementalSaver {
     }
 
     try {
-      final raf = await file.open(mode: FileMode.append);
+      final raf = file.openSync(mode: FileMode.append);
       try {
-        await raf.writeFrom(updateBytes);
-        await raf.flush();
+        raf.writeFromSync(updateBytes);
+        raf.flushSync();
       } finally {
-        await raf.close();
+        raf.closeSync();
       }
       return PdfSaveResult.ok(modifiedFile: true);
     } on FileSystemException catch (e) {

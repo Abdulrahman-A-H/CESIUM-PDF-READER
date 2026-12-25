@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -41,6 +42,7 @@ class AnnotationStorageService {
   }) async {
     try {
       final storageFile = await _getStorageFile(pdfPath, sourceUri: sourceUri);
+      final targetPath = storageFile.path;
       final payload = {
         'version': 1,
         'pdfPath': pdfPath,
@@ -48,13 +50,17 @@ class AnnotationStorageService {
         'annotations': annotations.map(_annotationToJson).toList(),
         'inkStrokes': inkStrokes.map(_inkStrokeToJson).toList(),
       };
-      // كتابة ذرية (Atomic write via temp file) لمنع تلف البيانات عند إغلاق التطبيق فجأة
-      final tempFile = File('${storageFile.path}.tmp');
-      await tempFile.writeAsString(json.encode(payload), flush: true);
-      if (storageFile.existsSync()) {
-        await storageFile.delete();
-      }
-      await tempFile.rename(storageFile.path);
+      // كتابة ذرية في Isolate خلفي لمنع أي تقطيع أو لاج في الواجهة أثناء الرسم والتظليل
+      await Isolate.run(() {
+        final encoded = json.encode(payload);
+        final tempFile = File('$targetPath.tmp');
+        tempFile.writeAsStringSync(encoded, flush: true);
+        final destFile = File(targetPath);
+        if (destFile.existsSync()) {
+          destFile.deleteSync();
+        }
+        tempFile.renameSync(targetPath);
+      });
       return true;
     } catch (e) {
       debugPrint('AnnotationStorageService.saveForFile error: $e');

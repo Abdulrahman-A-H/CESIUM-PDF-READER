@@ -183,7 +183,6 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
   static const int _maxHistory = 50;
 
   Timer? _draftTimer;
-  Timer? _pdfSyncTimer;
   Future<PdfSaveResult> _saveQueue = Future.value(PdfSaveResult.ok(modifiedFile: false));
 
   final List<_HistorySnapshot> _undoStack = [];
@@ -195,7 +194,6 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
   @override
   void dispose() {
     _draftTimer?.cancel();
-    _pdfSyncTimer?.cancel();
     super.dispose();
   }
 
@@ -224,7 +222,6 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     bool isWritable = true,
   }) async {
     _draftTimer?.cancel();
-    _pdfSyncTimer?.cancel();
     _undoStack.clear();
     _redoStack.clear();
 
@@ -284,36 +281,31 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     );
   }
 
-  void _scheduleAutoSave({bool immediatePdfIfEmbeddedTouched = false}) {
+  /// جدولة حفظ المسودة المحلية الخفيفة (JSON) بعد هدوء الرسم بـ 3 ثوانٍ.
+  /// لا تتم الكتابة الثقيلة في ملف الـ PDF الأصلي أثناء الجلسة لمنع أي لاج أو تقطيع،
+  /// بل تُنفَّذ عند الخروج أو انتقال التطبيق للخلفية أو الضغط اليدوي على أيقونة الحفظ.
+  void _scheduleAutoSave() {
     _draftTimer?.cancel();
-    _pdfSyncTimer?.cancel();
-
-    _draftTimer = Timer(const Duration(milliseconds: 300), () {
+    _draftTimer = Timer(const Duration(seconds: 3), () {
       _saveLocalDraftOnly();
     });
-
-    if (!state.isReadOnly) {
-      if (immediatePdfIfEmbeddedTouched) {
-        flushAutoSave(syncToPdf: true);
-      } else {
-        _pdfSyncTimer = Timer(const Duration(milliseconds: 1200), () {
-          flushAutoSave(syncToPdf: true);
-        });
-      }
-    }
   }
 
+  /// حفظ المسودة المحلية فقط في الخلفية بدون تعديل isSaving أو إعادة بناء طبقة الرسم
   Future<void> _saveLocalDraftOnly() async {
     final path = state.currentFilePath;
     if (path == null) return;
+    final srcUri = state.sourceUri;
+    final annotationsSnapshot = List<PdfAnnotation>.from(state.annotations);
+    final strokesSnapshot = List<InkStroke>.from(state.inkStrokes);
     await AnnotationStorageService.saveForFile(
       pdfPath: path,
-      sourceUri: state.sourceUri,
-      annotations: state.annotations,
-      inkStrokes: state.inkStrokes,
+      sourceUri: srcUri,
+      annotations: annotationsSnapshot,
+      inkStrokes: strokesSnapshot,
     );
     if (!mounted || state.currentFilePath != path) return;
-    if (state.isDirty && state.pdfSyncStatus != PdfSyncStatus.saving) {
+    if (state.isDirty && state.pdfSyncStatus == PdfSyncStatus.idle) {
       state = state.copyWith(
         pdfSyncStatus: state.isReadOnly ? PdfSyncStatus.error : PdfSyncStatus.draftOnly,
         pdfSyncError: state.isReadOnly
@@ -324,10 +316,9 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     }
   }
 
-  /// تنفيذ الحفظ التسلسلي الآمن في ملف الـ PDF الفعلي
+  /// تنفيذ الحفظ التسلسلي الآمن في ملف الـ PDF الفعلي (عند الخروج / الخلفية / الحفظ اليدوي)
   Future<PdfSaveResult> flushAutoSave({bool syncToPdf = true}) {
     _draftTimer?.cancel();
-    _pdfSyncTimer?.cancel();
 
     final next = _saveQueue.then((_) => _performFlush(syncToPdf: syncToPdf));
     _saveQueue = next.catchError(
@@ -666,11 +657,9 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
 
     final newSelectedAnnots = <String>{};
     final newSelectedStrokes = <String>{};
-    bool embeddedTouched = false;
 
     final updatedAnnots = state.annotations.map((a) {
       if (!state.selectedAnnotationIds.contains(a.id)) return a;
-      if (state.embeddedInPdfIds.contains(a.id)) embeddedTouched = true;
       final newId = _nextId();
       newSelectedAnnots.add(newId);
       return a.copyWith(id: newId, pdfRect: a.pdfRect.shift(pdfDelta));
@@ -678,7 +667,6 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
 
     final updatedStrokes = state.inkStrokes.map((s) {
       if (!state.selectedInkStrokeIds.contains(s.id)) return s;
-      if (state.embeddedInPdfIds.contains(s.id)) embeddedTouched = true;
       final newId = _nextId();
       newSelectedStrokes.add(newId);
       return InkStroke(
@@ -706,16 +694,12 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       canRedo: false,
       pdfSyncStatus: state.isReadOnly ? PdfSyncStatus.error : PdfSyncStatus.draftOnly,
     );
-    _scheduleAutoSave(immediatePdfIfEmbeddedTouched: embeddedTouched);
+    _scheduleAutoSave();
   }
 
   void deleteSelection() {
     if (!state.hasSelection) return;
     _pushHistorySnapshot();
-
-    final embeddedTouched =
-        state.selectedAnnotationIds.any(state.embeddedInPdfIds.contains) ||
-        state.selectedInkStrokeIds.any(state.embeddedInPdfIds.contains);
 
     final updatedAnnots = state.annotations
         .where((a) => !state.selectedAnnotationIds.contains(a.id))
@@ -733,7 +717,7 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       canRedo: false,
       pdfSyncStatus: state.isReadOnly ? PdfSyncStatus.error : PdfSyncStatus.draftOnly,
     );
-    _scheduleAutoSave(immediatePdfIfEmbeddedTouched: embeddedTouched);
+    _scheduleAutoSave();
   }
 
   void recolorSelection(Color newColor) {
@@ -742,11 +726,9 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
 
     final newSelectedAnnots = <String>{};
     final newSelectedStrokes = <String>{};
-    bool embeddedTouched = false;
 
     final updatedAnnots = state.annotations.map((a) {
       if (!state.selectedAnnotationIds.contains(a.id)) return a;
-      if (state.embeddedInPdfIds.contains(a.id)) embeddedTouched = true;
       final newId = _nextId();
       newSelectedAnnots.add(newId);
       return a.copyWith(id: newId, color: newColor);
@@ -754,7 +736,6 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
 
     final updatedStrokes = state.inkStrokes.map((s) {
       if (!state.selectedInkStrokeIds.contains(s.id)) return s;
-      if (state.embeddedInPdfIds.contains(s.id)) embeddedTouched = true;
       final newId = _nextId();
       newSelectedStrokes.add(newId);
       return InkStroke(
@@ -780,7 +761,7 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       canRedo: false,
       pdfSyncStatus: state.isReadOnly ? PdfSyncStatus.error : PdfSyncStatus.draftOnly,
     );
-    _scheduleAutoSave(immediatePdfIfEmbeddedTouched: embeddedTouched);
+    _scheduleAutoSave();
   }
 
   void duplicateSelection() {
@@ -851,12 +832,6 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     );
     final prev = _undoStack.removeLast();
 
-    final prevIds = {
-      ...prev.annotations.map((a) => a.id),
-      ...prev.inkStrokes.map((s) => s.id),
-    };
-    final embeddedTouched = state.embeddedInPdfIds.any((id) => !prevIds.contains(id));
-
     state = state.copyWith(
       annotations: prev.annotations,
       inkStrokes: prev.inkStrokes,
@@ -866,7 +841,7 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       canRedo: _redoStack.isNotEmpty,
       pdfSyncStatus: state.isReadOnly ? PdfSyncStatus.error : PdfSyncStatus.draftOnly,
     );
-    _scheduleAutoSave(immediatePdfIfEmbeddedTouched: embeddedTouched);
+    _scheduleAutoSave();
   }
 
   void redo() {

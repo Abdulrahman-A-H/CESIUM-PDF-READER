@@ -77,10 +77,11 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.inactive ||
-        state == AppLifecycleState.detached) {
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.detached) {
       ref.read(annotationProvider.notifier).flushAutoSave(syncToPdf: true);
+    } else if (state == AppLifecycleState.inactive) {
+      // حفظ المسودة الخفيفة فقط عند إشعارات/نوافذ النظام دون مزامنة ثقيلة مع ملف الـ PDF
+      ref.read(annotationProvider.notifier).flushAutoSave(syncToPdf: false);
     }
   }
 
@@ -252,7 +253,7 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
       case PdfSyncStatus.draftOnly:
         return IconButton(
           icon: const Icon(Icons.sync_rounded, size: 20, color: AppTheme.accentAmber),
-          tooltip: 'مسودة قيد المزامنة مع الـ PDF (اضغط للحفظ الآن)',
+          tooltip: 'محفوظ كمسودة — سيُحفظ في الـ PDF عند الخروج (اضغط للحفظ الآن)',
           onPressed: _manualSaveOrInspect,
         );
       case PdfSyncStatus.error:

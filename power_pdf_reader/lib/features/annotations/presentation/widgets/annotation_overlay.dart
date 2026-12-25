@@ -789,7 +789,22 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
 
   @override
   Widget build(BuildContext context) {
-    final annotState = ref.watch(annotationProvider);
+    // مراقبة حقول الرسم فقط حتى لا يُعاد بناء طبقة الرسم عند تغيّر حالة الحفظ أو التراجع
+    ref.watch(
+      annotationProvider.select(
+        (s) => (
+          s.annotations,
+          s.inkStrokes,
+          s.embeddedInPdfIds,
+          s.activeTool,
+          s.drawWithFinger,
+          s.selectedAnnotationIds,
+          s.selectedInkStrokeIds,
+          s.selectedPageNumber,
+        ),
+      ),
+    );
+    final annotState = ref.read(annotationProvider);
 
     if (_cachedPageSize != widget.pageSizeOnScreen) {
       _cachedStrokePaths.clear();
