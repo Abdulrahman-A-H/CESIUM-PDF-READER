@@ -14,6 +14,7 @@ import '../../dark_mode/domain/dark_mode_filters.dart';
 import '../../dark_mode/presentation/controllers/dark_mode_controller.dart';
 import '../../dark_mode/presentation/widgets/dark_mode_dialog.dart';
 import '../../drawing_engine/domain/stylus_input_filter.dart';
+import '../../outline/presentation/widgets/outline_drawer.dart';
 import '../../palette/presentation/widgets/docked_annotation_toolbar.dart';
 import '../../fast_scroller/presentation/widgets/fast_scroller_thumb.dart';
 
@@ -41,8 +42,11 @@ class PdfViewerScreen extends ConsumerStatefulWidget {
 
 class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
     with WidgetsBindingObserver {
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   late final PdfViewerController _pdfController;
   PdfDocument? _document;
+  List<PdfOutlineNode> _outline = const [];
+  bool _isOutlineLoading = false;
   int _currentPage = 1;
   int _totalPages = 0;
   bool _isDocumentLoaded = false;
@@ -203,6 +207,31 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
     );
   }
 
+  Future<void> _loadOutline(PdfDocument document) async {
+    if (mounted) {
+      setState(() => _isOutlineLoading = true);
+    }
+    try {
+      final outline = await document.loadOutline();
+      if (!mounted || _document != document) return;
+      setState(() {
+        _outline = outline;
+        _isOutlineLoading = false;
+      });
+    } catch (_) {
+      if (!mounted || _document != document) return;
+      setState(() {
+        _outline = const [];
+        _isOutlineLoading = false;
+      });
+    }
+  }
+
+  void _jumpToOutlineDest(PdfDest dest) {
+    if (!_pdfController.isReady) return;
+    _pdfController.goToDest(dest);
+  }
+
   /// تحديث الصفحة وفحص نوع محتواها تلقائياً (Scanned vs Vector)
   void _onPageChanged(int? pageNumber) async {
     if (pageNumber != null && pageNumber != _currentPage) {
@@ -308,9 +337,16 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
         }
       },
       child: Scaffold(
+        key: _scaffoldKey,
         backgroundColor: darkModeState.isDarkModeActive
             ? AppTheme.darkBackground
             : const Color(0xFFEBEBEB),
+        endDrawer: OutlineDrawer(
+          outline: _outline,
+          isLoading: _isOutlineLoading,
+          currentPage: _currentPage,
+          onSelectDest: _jumpToOutlineDest,
+        ),
         appBar: AppBar(
           title: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -330,6 +366,15 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
           ),
           actions: [
             _buildSyncIndicator(annotState),
+            if (_isDocumentLoaded)
+              IconButton(
+                icon: Icon(
+                  Icons.toc_rounded,
+                  color: _outline.isNotEmpty ? Colors.white : Colors.white60,
+                ),
+                tooltip: 'الفهرس التفاعلي',
+                onPressed: () => _scaffoldKey.currentState?.openEndDrawer(),
+              ),
             IconButton(
               icon: Icon(
                 _showToolbar ? Icons.edit_off_rounded : Icons.edit_note_rounded,
@@ -399,6 +444,8 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
                             _totalPages = document.pages.length;
                             _isDocumentLoaded = true;
                           });
+
+                          _loadOutline(document);
 
                           if (document.pages.isNotEmpty) {
                             final initialIdx =
