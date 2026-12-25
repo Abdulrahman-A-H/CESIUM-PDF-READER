@@ -369,10 +369,8 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
             Expanded(
               child: Stack(
                 children: [
-                  ColorFiltered(
-                    colorFilter: activeFilter ??
-                        const ColorFilter.mode(Colors.transparent, BlendMode.dst),
-                    child: PdfViewer.file(
+                  (() {
+                    final viewer = PdfViewer.file(
                       widget.filePath,
                       key: ValueKey('pdf_${widget.filePath}_${annotState.pdfReloadTrigger}'),
                       controller: _pdfController,
@@ -413,8 +411,12 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
                         },
                         onPageChanged: _onPageChanged,
                       ),
-                    ),
-                  ),
+                    );
+                    if (activeFilter != null) {
+                      return ColorFiltered(colorFilter: activeFilter, child: viewer);
+                    }
+                    return viewer;
+                  })(),
                   FastScrollerThumb(
                     currentPage: _currentPage,
                     totalPages: _totalPages,

@@ -1,5 +1,6 @@
-import 'package:flutter/material.dart';
+import 'dart:math' as math;
 import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../domain/models/pdf_annotation.dart';
 import '../controllers/annotation_controller.dart';
@@ -9,12 +10,90 @@ import '../../../drawing_engine/domain/models/ink_point.dart';
 import '../../../drawing_engine/domain/stylus_input_filter.dart';
 import '../../../drawing_engine/domain/stroke_generator.dart';
 
-/// طبقة الرسم التفاعلية فوق صفحة الـ PDF (Interactive Annotation & Inking Overlay)
-/// تدعم:
-/// 1. حساسية الضغط العالية للأقلام الرقمية (Stylus Pressure Sensitivity)
-/// 2. رفض راحة اليد التلقائي (Hardware Palm Rejection)
-/// 3. تنعيم المسارات بخوارزمية Perfect Freehand لمختلف أنواع الفرش (Fountain, Pencil, Highlighter)
-/// 4. أدوات الأشكال والتظليل المستطيل مع أوضاع المزج المتقدمة (Multiply, Screen, etc.)
+enum _LiveMode { none, ink, rect, lasso, dragSelection }
+
+class _SelectedRectDrawable {
+  final Rect rect;
+  final Color color;
+  final double opacity;
+  final BlendMode blendMode;
+  final bool isFilled;
+  final double strokeWidth;
+
+  const _SelectedRectDrawable({
+    required this.rect,
+    required this.color,
+    required this.opacity,
+    required this.blendMode,
+    required this.isFilled,
+    required this.strokeWidth,
+  });
+}
+
+class _SelectedStrokeDrawable {
+  final Path? path;
+  final Offset? singlePoint;
+  final Color color;
+  final double opacity;
+  final double strokeWidth;
+  final BlendMode blendMode;
+  final bool isStrokeStyle;
+
+  const _SelectedStrokeDrawable({
+    this.path,
+    this.singlePoint,
+    required this.color,
+    required this.opacity,
+    required this.strokeWidth,
+    required this.blendMode,
+    required this.isStrokeStyle,
+  });
+}
+
+class _LiveDrawNotifier extends ChangeNotifier {
+  _LiveMode mode = _LiveMode.none;
+
+  // للرسم الحبري الحي
+  Path? liveInkPath;
+  Offset? lastPoint;
+  Offset? lastMid;
+  Offset? singlePoint;
+  int pointCount = 0;
+
+  // للتظليل المستطيل الحي
+  Rect? liveDragRect;
+
+  // لأداة التحديد الحر (Lasso)
+  final List<Offset> lassoPoints = [];
+
+  // لتحريك العناصر المحددة بدون إعادة بناء الويدجت
+  Offset dragOffset = Offset.zero;
+  Rect? selectionBox;
+  List<_SelectedRectDrawable> selectedRects = const [];
+  List<_SelectedStrokeDrawable> selectedStrokes = const [];
+
+  Color color = const Color(0xFF1E88E5);
+  double opacity = 1.0;
+  double strokeWidth = 2.5;
+  BlendMode blendMode = BlendMode.srcOver;
+
+  void resetTransient() {
+    mode = _LiveMode.none;
+    liveInkPath = null;
+    lastPoint = null;
+    lastMid = null;
+    singlePoint = null;
+    pointCount = 0;
+    liveDragRect = null;
+    lassoPoints.clear();
+    dragOffset = Offset.zero;
+    notifyListeners();
+  }
+
+  void notify() => notifyListeners();
+}
+
+/// طبقة الرسم التفاعلية منخفضة الكمون (Zero-Latency Stylus Pen + Rectangle Highlighter + Lasso)
 class AnnotationOverlay extends ConsumerStatefulWidget {
   final int pageNumber;
   final Size pageSizeOnScreen;
@@ -34,51 +113,281 @@ class AnnotationOverlay extends ConsumerStatefulWidget {
 }
 
 class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
-  // لإدارة رسم الأشكال الهندسية (مستطيل، مربع)
+  final _LiveDrawNotifier _liveNotifier = _LiveDrawNotifier();
+  final List<Offset> _activeScreenPoints = [];
+  final Map<String, Path> _cachedStrokePaths = {};
+  Size? _cachedPageSize;
+
   Offset? _shapeDragStart;
   Offset? _shapeDragCurrent;
+  Offset? _dragStartScreen;
+  int? _activePointerId;
 
-  // لإدارة رسم ضربات القلم الحي بحساسية الضغط
-  final List<InkPoint> _activeInkPoints = [];
+  @override
+  void dispose() {
+    _liveNotifier.dispose();
+    super.dispose();
+  }
+
+  void _closeOpenPanelIfAny() {
+    if (ref.read(openToolPanelProvider) != null) {
+      ref.read(openToolPanelProvider.notifier).state = null;
+    }
+  }
+
+  Rect? _computeSelectionScreenBox(
+    List<PdfAnnotation> selectedAnnots,
+    List<InkStroke> selectedStrokes,
+  ) {
+    if (selectedAnnots.isEmpty && selectedStrokes.isEmpty) return null;
+
+    double minX = double.infinity;
+    double minY = double.infinity;
+    double maxX = double.negativeInfinity;
+    double maxY = double.negativeInfinity;
+
+    for (final a in selectedAnnots) {
+      final r = CoordinateConverter.pdfRectToScreenRect(
+        pdfRect: a.pdfRect,
+        pageSizeOnScreen: widget.pageSizeOnScreen,
+        originalPdfPageSize: widget.originalPdfPageSize,
+      );
+      minX = math.min(minX, r.left);
+      minY = math.min(minY, r.top);
+      maxX = math.max(maxX, r.right);
+      maxY = math.max(maxY, r.bottom);
+    }
+
+    final scale = CoordinateConverter.computeScale(
+      pageSizeOnScreen: widget.pageSizeOnScreen,
+      originalPdfPageSize: widget.originalPdfPageSize,
+    );
+
+    for (final s in selectedStrokes) {
+      final pad = (s.strokeWidth * scale) * 0.6;
+      for (final p in s.points) {
+        final sp = CoordinateConverter.pdfPointToScreen(
+          pdfPoint: p.offset,
+          pageSizeOnScreen: widget.pageSizeOnScreen,
+          originalPdfPageSize: widget.originalPdfPageSize,
+        );
+        minX = math.min(minX, sp.dx - pad);
+        minY = math.min(minY, sp.dy - pad);
+        maxX = math.max(maxX, sp.dx + pad);
+        maxY = math.max(maxY, sp.dy + pad);
+      }
+    }
+
+    if (!minX.isFinite) return null;
+    return Rect.fromLTRB(minX, minY, maxX, maxY).inflate(8.0);
+  }
+
+  void _syncSelectedDrawables(
+    AnnotationState state,
+    List<PdfAnnotation> pageAnnotations,
+    List<InkStroke> pageInkStrokes,
+  ) {
+    if (!state.isLassoActive ||
+        !state.hasSelection ||
+        state.selectedPageNumber != widget.pageNumber) {
+      _liveNotifier.selectionBox = null;
+      _liveNotifier.selectedRects = const [];
+      _liveNotifier.selectedStrokes = const [];
+      return;
+    }
+
+    final selAnnots = pageAnnotations
+        .where((a) => state.selectedAnnotationIds.contains(a.id))
+        .toList();
+    final selStrokes = pageInkStrokes
+        .where((s) => state.selectedInkStrokeIds.contains(s.id))
+        .toList();
+
+    final box = _computeSelectionScreenBox(selAnnots, selStrokes);
+    final scale = CoordinateConverter.computeScale(
+      pageSizeOnScreen: widget.pageSizeOnScreen,
+      originalPdfPageSize: widget.originalPdfPageSize,
+    );
+
+    final rectDrawables = selAnnots.map((a) {
+      final r = CoordinateConverter.pdfRectToScreenRect(
+        pdfRect: a.pdfRect,
+        pageSizeOnScreen: widget.pageSizeOnScreen,
+        originalPdfPageSize: widget.originalPdfPageSize,
+      );
+      return _SelectedRectDrawable(
+        rect: r,
+        color: a.color,
+        opacity: a.opacity,
+        blendMode: a.blendMode.flutterBlendMode,
+        isFilled: a.isFilled,
+        strokeWidth: a.strokeWidth * scale,
+      );
+    }).toList(growable: false);
+
+    final strokeDrawables = <_SelectedStrokeDrawable>[];
+    for (final s in selStrokes) {
+      if (s.points.isEmpty) continue;
+      if (s.brushType == BrushType.ballpoint) {
+        if (s.points.length == 1) {
+          final sp = CoordinateConverter.pdfPointToScreen(
+            pdfPoint: s.points.first.offset,
+            pageSizeOnScreen: widget.pageSizeOnScreen,
+            originalPdfPageSize: widget.originalPdfPageSize,
+          );
+          strokeDrawables.add(
+            _SelectedStrokeDrawable(
+              singlePoint: sp,
+              color: s.color,
+              opacity: s.opacity,
+              strokeWidth: s.strokeWidth * scale,
+              blendMode: s.blendMode,
+              isStrokeStyle: false,
+            ),
+          );
+        } else {
+          final path = _cachedStrokePaths.putIfAbsent(s.id, () {
+            final pts = CoordinateConverter.pdfToScreenInkPoints(
+              pdfPoints: s.points,
+              pageSizeOnScreen: widget.pageSizeOnScreen,
+              originalPdfPageSize: widget.originalPdfPageSize,
+            ).map((p) => p.offset).toList(growable: false);
+            return StrokeGenerator.generateCenterlinePath(pts);
+          });
+          strokeDrawables.add(
+            _SelectedStrokeDrawable(
+              path: path,
+              color: s.color,
+              opacity: s.opacity,
+              strokeWidth: s.strokeWidth * scale,
+              blendMode: s.blendMode,
+              isStrokeStyle: true,
+            ),
+          );
+        }
+      } else {
+        final path = _cachedStrokePaths.putIfAbsent(s.id, () {
+          final screenPoints = CoordinateConverter.pdfToScreenInkPoints(
+            pdfPoints: s.points,
+            pageSizeOnScreen: widget.pageSizeOnScreen,
+            originalPdfPageSize: widget.originalPdfPageSize,
+          );
+          return StrokeGenerator.generateStrokePath(
+            points: screenPoints,
+            brushType: s.brushType,
+            baseStrokeWidth: s.strokeWidth,
+            scale: scale,
+          );
+        });
+        strokeDrawables.add(
+          _SelectedStrokeDrawable(
+            path: path,
+            color: s.color,
+            opacity: s.opacity,
+            strokeWidth: s.strokeWidth * scale,
+            blendMode: s.blendMode,
+            isStrokeStyle: false,
+          ),
+        );
+      }
+    }
+
+    _liveNotifier
+      ..selectionBox = box
+      ..selectedRects = rectDrawables
+      ..selectedStrokes = strokeDrawables;
+  }
 
   void _onPointerDown(PointerDownEvent event) {
     final state = ref.read(annotationProvider);
     if (!state.isDrawingActive) return;
 
+    _closeOpenPanelIfAny();
+
     final localPos = event.localPosition;
 
-    // إذا قُلب القلم (طرف الممحاة) أو كانت أداة الممحاة مختارة، يمسح تلقائياً
     if (event.kind == PointerDeviceKind.invertedStylus ||
         state.activeTool == AnnotationType.eraser) {
+      _activePointerId = event.pointer;
       _eraseAtScreenPos(localPos);
       return;
     }
 
+    // وضع أداة التحديد الحر (Lasso Tool)
+    if (state.isLassoActive) {
+      _activePointerId = event.pointer;
+      final selBox = _liveNotifier.selectionBox;
+      if (state.hasSelection &&
+          state.selectedPageNumber == widget.pageNumber &&
+          selBox != null &&
+          selBox.inflate(14.0).contains(localPos)) {
+        // سحب وتحريك العناصر المحددة بزمن استجابة صفري
+        _dragStartScreen = localPos;
+        _liveNotifier
+          ..mode = _LiveMode.dragSelection
+          ..dragOffset = Offset.zero;
+        _liveNotifier.notify();
+      } else {
+        // بدء رسم حلقة تحديد جديدة
+        _dragStartScreen = null;
+        _liveNotifier
+          ..mode = _LiveMode.lasso
+          ..dragOffset = Offset.zero
+          ..lassoPoints.clear()
+          ..lassoPoints.add(localPos);
+        _liveNotifier.notify();
+      }
+      return;
+    }
+
+    final scale = CoordinateConverter.computeScale(
+      pageSizeOnScreen: widget.pageSizeOnScreen,
+      originalPdfPageSize: widget.originalPdfPageSize,
+    );
+
     if (state.isInkDrawingActive) {
-      // بدء ضربة قلم رقمي جديدة بحساسية الضغط
-      final pressure = StylusInputFilter.resolvePressure(event);
-      setState(() {
-        _activeInkPoints.clear();
-        _activeInkPoints.add(
-          InkPoint(
-            x: localPos.dx,
-            y: localPos.dy,
-            pressure: pressure,
-            tilt: event.tilt,
-            timestamp: DateTime.now().millisecondsSinceEpoch,
-          ),
-        );
-      });
+      _activePointerId = event.pointer;
+      _activeScreenPoints
+        ..clear()
+        ..add(localPos);
+
+      final isNormalPen = state.activeBrush == BrushType.ballpoint;
+      final basePdfWidth = isNormalPen
+          ? state.penThickness
+          : (state.activeBrush.baseSize * state.strokeSizeMultiplier);
+
+      _liveNotifier
+        ..mode = _LiveMode.ink
+        ..liveInkPath = (Path()..moveTo(localPos.dx, localPos.dy))
+        ..lastPoint = localPos
+        ..lastMid = localPos
+        ..singlePoint = localPos
+        ..pointCount = 1
+        ..liveDragRect = null
+        ..color = state.penColor
+        ..opacity = 1.0
+        ..strokeWidth = basePdfWidth * scale
+        ..blendMode = state.activeBrush.blendMode;
+      _liveNotifier.notify();
     } else {
-      // بدء رسم شكل هندسي (مستطيل)
-      setState(() {
-        _shapeDragStart = localPos;
-        _shapeDragCurrent = localPos;
-      });
+      _activePointerId = event.pointer;
+      _shapeDragStart = localPos;
+      _shapeDragCurrent = localPos;
+
+      _liveNotifier
+        ..mode = _LiveMode.rect
+        ..liveInkPath = null
+        ..liveDragRect = Rect.fromPoints(localPos, localPos)
+        ..color = state.highlighterColor
+        ..opacity = state.highlighterOpacity
+        ..blendMode = state.activeBlendMode.flutterBlendMode;
+      _liveNotifier.notify();
     }
   }
 
   void _onPointerMove(PointerMoveEvent event) {
+    if (_activePointerId != null && event.pointer != _activePointerId) return;
+
     final state = ref.read(annotationProvider);
     if (!state.isDrawingActive) return;
 
@@ -90,23 +399,45 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
       return;
     }
 
-    if (state.isInkDrawingActive) {
-      final pressure = StylusInputFilter.resolvePressure(event);
-      setState(() {
-        _activeInkPoints.add(
-          InkPoint(
-            x: localPos.dx,
-            y: localPos.dy,
-            pressure: pressure,
-            tilt: event.tilt,
-            timestamp: DateTime.now().millisecondsSinceEpoch,
-          ),
-        );
-      });
-    } else if (_shapeDragStart != null) {
-      setState(() {
-        _shapeDragCurrent = localPos;
-      });
+    if (_liveNotifier.mode == _LiveMode.dragSelection && _dragStartScreen != null) {
+      _liveNotifier.dragOffset = localPos - _dragStartScreen!;
+      _liveNotifier.notify();
+      return;
+    }
+
+    if (_liveNotifier.mode == _LiveMode.lasso) {
+      final pts = _liveNotifier.lassoPoints;
+      if (pts.isNotEmpty) {
+        final last = pts.last;
+        final dx = localPos.dx - last.dx;
+        final dy = localPos.dy - last.dy;
+        if (dx * dx + dy * dy < 4.0) return;
+      }
+      pts.add(localPos);
+      _liveNotifier.notify();
+      return;
+    }
+
+    if (_liveNotifier.mode == _LiveMode.ink) {
+      final last = _liveNotifier.lastPoint;
+      if (last == null) return;
+
+      final dx = localPos.dx - last.dx;
+      final dy = localPos.dy - last.dy;
+      if (dx * dx + dy * dy < 0.25) return;
+
+      final mid = Offset((last.dx + localPos.dx) * 0.5, (last.dy + localPos.dy) * 0.5);
+      _liveNotifier.liveInkPath?.quadraticBezierTo(last.dx, last.dy, mid.dx, mid.dy);
+      _liveNotifier
+        ..lastPoint = localPos
+        ..lastMid = mid
+        ..pointCount += 1;
+      _activeScreenPoints.add(localPos);
+      _liveNotifier.notify();
+    } else if (_liveNotifier.mode == _LiveMode.rect && _shapeDragStart != null) {
+      _shapeDragCurrent = localPos;
+      _liveNotifier.liveDragRect = Rect.fromPoints(_shapeDragStart!, localPos);
+      _liveNotifier.notify();
     }
   }
 
@@ -122,49 +453,111 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
     );
     final pdfThreshold = 18.0 / (scale > 0 ? scale : 1.0);
     final changed = ref.read(annotationProvider.notifier).eraseAtPoint(
-      pdfPoint,
-      widget.pageNumber,
-      threshold: pdfThreshold,
-    );
+          pdfPoint,
+          widget.pageNumber,
+          threshold: pdfThreshold,
+        );
     if (changed) {
       widget.onAnnotationCommitted?.call();
     }
   }
 
   void _onPointerUp(PointerUpEvent event) {
-    final state = ref.read(annotationProvider);
-    if (!state.isDrawingActive) return;
+    if (_activePointerId != null && event.pointer != _activePointerId) return;
+    _activePointerId = null;
 
-    if (state.isInkDrawingActive && _activeInkPoints.isNotEmpty) {
-      // تحويل نقاط القلم من الشاشة إلى إحداثيات الـ PDF القياسية (72 DPI) لتثبت مع أي Zoom
-      final pdfPoints = CoordinateConverter.screenToPdfInkPoints(
-        screenPoints: _activeInkPoints,
-        pageSizeOnScreen: widget.pageSizeOnScreen,
-        originalPdfPageSize: widget.originalPdfPageSize,
-      );
-      final pdfStrokeWidth = state.activeBrush.baseSize * state.strokeSizeMultiplier;
+    final state = ref.read(annotationProvider);
+    if (!state.isDrawingActive) {
+      _liveNotifier.resetTransient();
+      return;
+    }
+
+    if (_liveNotifier.mode == _LiveMode.dragSelection) {
+      final screenDelta = _liveNotifier.dragOffset;
+      _dragStartScreen = null;
+      _liveNotifier.resetTransient();
+
+      if (screenDelta.distance > 1.0 &&
+          widget.pageSizeOnScreen.width > 0 &&
+          widget.pageSizeOnScreen.height > 0) {
+        final scaleX = widget.originalPdfPageSize.width / widget.pageSizeOnScreen.width;
+        final scaleY = widget.originalPdfPageSize.height / widget.pageSizeOnScreen.height;
+        // في نظام إحداثيات الـ PDF يتجه محور Y للأعلى عكس الشاشة
+        final pdfDelta = Offset(screenDelta.dx * scaleX, -screenDelta.dy * scaleY);
+        ref.read(annotationProvider.notifier).moveSelection(pdfDelta);
+        widget.onAnnotationCommitted?.call();
+      }
+      return;
+    }
+
+    if (_liveNotifier.mode == _LiveMode.lasso) {
+      final polyScreen = List<Offset>.from(_liveNotifier.lassoPoints);
+      _liveNotifier.resetTransient();
+      _selectItemsInsideLasso(polyScreen, state);
+      return;
+    }
+
+    if (_liveNotifier.mode == _LiveMode.ink && _activeScreenPoints.isNotEmpty) {
+      final isNormalPen = state.activeBrush == BrushType.ballpoint;
+      final pdfStrokeWidth = isNormalPen
+          ? state.penThickness
+          : (state.activeBrush.baseSize * state.strokeSizeMultiplier);
+
+      final scaleX = widget.originalPdfPageSize.width /
+          (widget.pageSizeOnScreen.width > 0 ? widget.pageSizeOnScreen.width : 1.0);
+      final scaleY = widget.originalPdfPageSize.height /
+          (widget.pageSizeOnScreen.height > 0 ? widget.pageSizeOnScreen.height : 1.0);
+      final pageHeight = widget.pageSizeOnScreen.height;
+
+      final pdfPoints = List<InkPoint>.generate(_activeScreenPoints.length, (i) {
+        final sp = _activeScreenPoints[i];
+        return InkPoint(
+          x: sp.dx * scaleX,
+          y: (pageHeight - sp.dy) * scaleY,
+          pressure: 0.5,
+          tilt: 0.0,
+          timestamp: 0,
+        );
+      }, growable: false);
+
       final bounds = CoordinateConverter.computePdfBoundingBox(pdfPoints, pdfStrokeWidth);
+      final strokeId = DateTime.now().microsecondsSinceEpoch.toString();
+
+      if (isNormalPen && _liveNotifier.liveInkPath != null) {
+        final committedPath = Path.from(_liveNotifier.liveInkPath!);
+        if (_liveNotifier.lastPoint != null) {
+          committedPath.lineTo(_liveNotifier.lastPoint!.dx, _liveNotifier.lastPoint!.dy);
+        }
+        _cachedPageSize = widget.pageSizeOnScreen;
+        _cachedStrokePaths[strokeId] = committedPath;
+      }
 
       final newStroke = InkStroke(
-        id: DateTime.now().microsecondsSinceEpoch.toString(),
+        id: strokeId,
         pageNumber: widget.pageNumber,
         brushType: state.activeBrush,
         points: pdfPoints,
-        color: state.activeColor,
+        color: state.penColor,
         strokeWidth: pdfStrokeWidth,
-        opacity: state.activeOpacity,
+        opacity: 1.0,
         blendMode: state.activeBrush.blendMode,
         boundingBox: bounds,
       );
 
+      _activeScreenPoints.clear();
+      _liveNotifier.resetTransient();
       ref.read(annotationProvider.notifier).addInkStroke(newStroke);
       widget.onAnnotationCommitted?.call();
-      setState(() {
-        _activeInkPoints.clear();
-      });
-    } else if (_shapeDragStart != null && _shapeDragCurrent != null) {
-      // إنهاء رسم الشكل الهندسي
+      return;
+    }
+
+    if (_liveNotifier.mode == _LiveMode.rect &&
+        _shapeDragStart != null &&
+        _shapeDragCurrent != null) {
       final screenRect = Rect.fromPoints(_shapeDragStart!, _shapeDragCurrent!);
+      _shapeDragStart = null;
+      _shapeDragCurrent = null;
+      _liveNotifier.resetTransient();
 
       if (screenRect.width > 5 && screenRect.height > 5) {
         final pdfRect = CoordinateConverter.screenRectToPdfRect(
@@ -178,8 +571,8 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
           pageNumber: widget.pageNumber,
           type: state.activeTool ?? AnnotationType.highlightRect,
           pdfRect: pdfRect,
-          color: state.activeColor,
-          opacity: state.activeOpacity,
+          color: state.highlighterColor,
+          opacity: state.highlighterOpacity,
           blendMode: state.activeBlendMode,
           isFilled: true,
           createdAt: DateTime.now(),
@@ -188,87 +581,386 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
         ref.read(annotationProvider.notifier).addAnnotation(newAnnotation);
         widget.onAnnotationCommitted?.call();
       }
-      setState(() {
-        _shapeDragStart = null;
-        _shapeDragCurrent = null;
-      });
+      return;
     }
+
+    _liveNotifier.resetTransient();
+  }
+
+  void _selectItemsInsideLasso(List<Offset> polyScreen, AnnotationState state) {
+    if (polyScreen.length < 3) {
+      ref.read(annotationProvider.notifier).clearSelection();
+      return;
+    }
+
+    double minSx = polyScreen.first.dx, maxSx = polyScreen.first.dx;
+    double minSy = polyScreen.first.dy, maxSy = polyScreen.first.dy;
+    for (final p in polyScreen) {
+      minSx = math.min(minSx, p.dx);
+      maxSx = math.max(maxSx, p.dx);
+      minSy = math.min(minSy, p.dy);
+      maxSy = math.max(maxSy, p.dy);
+    }
+    if ((maxSx - minSx) < 8 && (maxSy - minSy) < 8) {
+      ref.read(annotationProvider.notifier).clearSelection();
+      return;
+    }
+
+    final pdfPoly = polyScreen
+        .map(
+          (sp) => CoordinateConverter.screenToPdfPoint(
+            screenPoint: sp,
+            pageSizeOnScreen: widget.pageSizeOnScreen,
+            originalPdfPageSize: widget.originalPdfPageSize,
+          ),
+        )
+        .toList(growable: false);
+
+    double minPx = pdfPoly.first.dx, maxPx = pdfPoly.first.dx;
+    double minPy = pdfPoly.first.dy, maxPy = pdfPoly.first.dy;
+    for (final p in pdfPoly) {
+      minPx = math.min(minPx, p.dx);
+      maxPx = math.max(maxPx, p.dx);
+      minPy = math.min(minPy, p.dy);
+      maxPy = math.max(maxPy, p.dy);
+    }
+    final polyPdfBounds = Rect.fromLTRB(minPx, minPy, maxPx, maxPy);
+
+    final selectedAnnots = <String>{};
+    for (final a in state.annotations) {
+      if (a.pageNumber != widget.pageNumber) continue;
+      final norm = Rect.fromLTRB(
+        math.min(a.pdfRect.left, a.pdfRect.right),
+        math.min(a.pdfRect.top, a.pdfRect.bottom),
+        math.max(a.pdfRect.left, a.pdfRect.right),
+        math.max(a.pdfRect.top, a.pdfRect.bottom),
+      );
+      if (!polyPdfBounds.overlaps(norm)) continue;
+
+      final cornersAndCenter = [
+        norm.center,
+        norm.topLeft,
+        norm.topRight,
+        norm.bottomLeft,
+        norm.bottomRight,
+      ];
+      if (cornersAndCenter.any((pt) => _pointInPolygon(pt, pdfPoly)) ||
+          pdfPoly.any((v) => norm.contains(v))) {
+        selectedAnnots.add(a.id);
+      }
+    }
+
+    final selectedStrokes = <String>{};
+    for (final s in state.inkStrokes) {
+      if (s.pageNumber != widget.pageNumber || s.points.isEmpty) continue;
+      final norm = Rect.fromLTRB(
+        math.min(s.boundingBox.left, s.boundingBox.right),
+        math.min(s.boundingBox.top, s.boundingBox.bottom),
+        math.max(s.boundingBox.left, s.boundingBox.right),
+        math.max(s.boundingBox.top, s.boundingBox.bottom),
+      );
+      if (!polyPdfBounds.overlaps(norm)) continue;
+
+      bool hit = false;
+      for (int i = 0; i < s.points.length; i++) {
+        final pt = s.points[i].offset;
+        if (_pointInPolygon(pt, pdfPoly)) {
+          hit = true;
+          break;
+        }
+        if (i + 1 < s.points.length) {
+          final mid = Offset(
+            (pt.dx + s.points[i + 1].x) * 0.5,
+            (pt.dy + s.points[i + 1].y) * 0.5,
+          );
+          if (_pointInPolygon(mid, pdfPoly)) {
+            hit = true;
+            break;
+          }
+        }
+      }
+      if (hit) {
+        selectedStrokes.add(s.id);
+      }
+    }
+
+    ref.read(annotationProvider.notifier).setLassoSelection(
+          pageNumber: widget.pageNumber,
+          annotationIds: selectedAnnots,
+          inkStrokeIds: selectedStrokes,
+        );
+  }
+
+  static bool _pointInPolygon(Offset p, List<Offset> poly) {
+    bool inside = false;
+    for (int i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      final xi = poly[i].dx;
+      final yi = poly[i].dy;
+      final xj = poly[j].dx;
+      final yj = poly[j].dy;
+      final denom = (yj - yi) == 0 ? 1e-9 : (yj - yi);
+      final intersect = ((yi > p.dy) != (yj > p.dy)) &&
+          (p.dx < (xj - xi) * (p.dy - yi) / denom + xi);
+      if (intersect) inside = !inside;
+    }
+    return inside;
   }
 
   void _onPointerCancel() {
-    setState(() {
-      _activeInkPoints.clear();
-      _shapeDragStart = null;
-      _shapeDragCurrent = null;
-    });
+    _activePointerId = null;
+    _activeScreenPoints.clear();
+    _shapeDragStart = null;
+    _shapeDragCurrent = null;
+    _dragStartScreen = null;
+    _liveNotifier.resetTransient();
+  }
+
+  void _openSelectionColorSheet() {
+    const palette = [
+      Color(0xFF1E88E5),
+      Color(0xFF111111),
+      Color(0xFFE53935),
+      Color(0xFF2E7D32),
+      Color(0xFF8E24AA),
+      Color(0xFFFFEB3B),
+      Color(0xFF00E676),
+      Color(0xFF00E5FF),
+      Color(0xFFFF4081),
+      Color(0xFFFF9100),
+    ];
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: const Color(0xFF1E1E1E),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'تغيير لون العناصر المحددة',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 14),
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 12,
+                  children: palette.map((c) {
+                    return GestureDetector(
+                      onTap: () {
+                        ref.read(annotationProvider.notifier).recolorSelection(c);
+                        Navigator.pop(ctx);
+                      },
+                      child: Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: c,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: Colors.white24, width: 1.5),
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final annotState = ref.watch(annotationProvider);
-    // نتجنب إعادة رسم العناصر المضمنة فعلياً داخل الـ PDF منذ فتحه حتى لا تتضاعف الشفافية فوق طبقة PDFium
+
+    if (_cachedPageSize != widget.pageSizeOnScreen) {
+      _cachedStrokePaths.clear();
+      _cachedPageSize = widget.pageSizeOnScreen;
+    }
+
     final pageAnnotations = annotState.annotations
-        .where((a) => a.pageNumber == widget.pageNumber && !annotState.embeddedInPdfIds.contains(a.id))
+        .where((a) =>
+            a.pageNumber == widget.pageNumber &&
+            !annotState.embeddedInPdfIds.contains(a.id))
         .toList();
     final pageInkStrokes = annotState.inkStrokes
-        .where((s) => s.pageNumber == widget.pageNumber && !annotState.embeddedInPdfIds.contains(s.id))
+        .where((s) =>
+            s.pageNumber == widget.pageNumber &&
+            !annotState.embeddedInPdfIds.contains(s.id))
         .toList();
 
-    Widget overlay = CustomPaint(
-      size: widget.pageSizeOnScreen,
-      painter: _AdvancedAnnotationPainter(
-        annotations: pageAnnotations,
-        inkStrokes: pageInkStrokes,
-        activeInkPoints: _activeInkPoints,
-        activeBrush: annotState.activeBrush,
-        strokeSizeMultiplier: annotState.strokeSizeMultiplier,
-        pageSizeOnScreen: widget.pageSizeOnScreen,
-        originalPdfPageSize: widget.originalPdfPageSize,
-        currentDragRect: (_shapeDragStart != null && _shapeDragCurrent != null)
-            ? Rect.fromPoints(_shapeDragStart!, _shapeDragCurrent!)
-            : null,
-        activeColor: annotState.activeColor,
-        activeOpacity: annotState.activeOpacity,
-        activeBlendMode: annotState.activeBlendMode,
-      ),
+    final hasPageSelection = annotState.isLassoActive &&
+        annotState.hasSelection &&
+        annotState.selectedPageNumber == widget.pageNumber;
+
+    // تمرير العناصر غير المحددة للرسام الثابت، والمحددة للرسام الحي حتى تتحرك بسرعة 120Hz
+    final allPageAnnots = annotState.annotations
+        .where((a) => a.pageNumber == widget.pageNumber)
+        .toList();
+    final allPageStrokes = annotState.inkStrokes
+        .where((s) => s.pageNumber == widget.pageNumber)
+        .toList();
+
+    _syncSelectedDrawables(annotState, allPageAnnots, allPageStrokes);
+
+    final committedAnnotations = hasPageSelection
+        ? pageAnnotations
+            .where((a) => !annotState.selectedAnnotationIds.contains(a.id))
+            .toList()
+        : pageAnnotations;
+    final committedInkStrokes = hasPageSelection
+        ? pageInkStrokes
+            .where((s) => !annotState.selectedInkStrokeIds.contains(s.id))
+            .toList()
+        : pageInkStrokes;
+
+    final selectionSig = hasPageSelection
+        ? '${annotState.selectedAnnotationIds.join(",")}|${annotState.selectedInkStrokeIds.join(",")}|${widget.pageSizeOnScreen}'
+        : '';
+
+    final layers = Stack(
+      fit: StackFit.expand,
+      children: [
+        RepaintBoundary(
+          child: CustomPaint(
+            size: widget.pageSizeOnScreen,
+            isComplex: true,
+            painter: _CommittedAnnotationsPainter(
+              annotations: committedAnnotations,
+              inkStrokes: committedInkStrokes,
+              cachedPaths: _cachedStrokePaths,
+              pageSizeOnScreen: widget.pageSizeOnScreen,
+              originalPdfPageSize: widget.originalPdfPageSize,
+            ),
+          ),
+        ),
+        if (annotState.isDrawingActive)
+          RepaintBoundary(
+            child: CustomPaint(
+              size: widget.pageSizeOnScreen,
+              painter: _LiveDrawingPainter(
+                _liveNotifier,
+                selectionSignature: selectionSig,
+              ),
+            ),
+          ),
+      ],
     );
 
-    if (annotState.isDrawingActive) {
-      return RawGestureDetector(
-        behavior: HitTestBehavior.translucent,
-        gestures: <Type, GestureRecognizerFactory>{
-          _StylusDrawingGestureRecognizer:
-              GestureRecognizerFactoryWithHandlers<_StylusDrawingGestureRecognizer>(
-            () => _StylusDrawingGestureRecognizer(
-              allowFingerDrawing: annotState.drawWithFinger,
-              onDown: _onPointerDown,
-              onMove: _onPointerMove,
-              onUp: _onPointerUp,
-              onCancel: _onPointerCancel,
-            ),
-            (_StylusDrawingGestureRecognizer instance) {
-              instance
-                ..allowFingerDrawing = annotState.drawWithFinger
-                ..onDown = _onPointerDown
-                ..onMove = _onPointerMove
-                ..onUp = _onPointerUp
-                ..onCancel = _onPointerCancel;
-            },
-          ),
-        },
-        child: overlay,
-      );
-    } else {
-      return IgnorePointer(
-        child: overlay,
-      );
+    if (!annotState.isDrawingActive) {
+      return IgnorePointer(child: layers);
     }
+
+    final gestureLayer = RawGestureDetector(
+      behavior: HitTestBehavior.translucent,
+      gestures: <Type, GestureRecognizerFactory>{
+        _StylusDrawingGestureRecognizer:
+            GestureRecognizerFactoryWithHandlers<_StylusDrawingGestureRecognizer>(
+          () => _StylusDrawingGestureRecognizer(
+            allowFingerDrawing: annotState.drawWithFinger,
+            onDown: _onPointerDown,
+            onMove: _onPointerMove,
+            onUp: _onPointerUp,
+            onCancel: _onPointerCancel,
+          ),
+          (_StylusDrawingGestureRecognizer instance) {
+            instance
+              ..allowFingerDrawing = annotState.drawWithFinger
+              ..onDown = _onPointerDown
+              ..onMove = _onPointerMove
+              ..onUp = _onPointerUp
+              ..onCancel = _onPointerCancel;
+          },
+        ),
+      },
+      child: layers,
+    );
+
+    if (!hasPageSelection || _liveNotifier.selectionBox == null) {
+      return gestureLayer;
+    }
+
+    final selBox = _liveNotifier.selectionBox!;
+    final pillWidth = 176.0;
+    final pillLeft = selBox.center.dx - pillWidth * 0.5;
+    final clampedLeft = pillLeft.clamp(
+      8.0,
+      math.max(8.0, widget.pageSizeOnScreen.width - pillWidth - 8.0),
+    );
+    final aboveTop = selBox.top - 48.0;
+    final belowTop = (selBox.bottom + 8.0).clamp(
+      8.0,
+      math.max(8.0, widget.pageSizeOnScreen.height - 44.0),
+    );
+    final pillTop = aboveTop >= 8.0 ? aboveTop : belowTop;
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        gestureLayer,
+        Positioned(
+          left: clampedLeft,
+          top: pillTop,
+          child: Material(
+            color: const Color(0xFF222222),
+            elevation: 8,
+            borderRadius: BorderRadius.circular(22),
+            child: Container(
+              height: 40,
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(22),
+                border: Border.all(color: const Color(0xFF2979FF).withOpacity(0.6)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    icon: const Icon(Icons.palette_outlined, size: 19, color: Colors.amber),
+                    tooltip: 'تغيير اللون',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: _openSelectionColorSheet,
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.copy_rounded, size: 18, color: Colors.white),
+                    tooltip: 'تكرار',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () =>
+                        ref.read(annotationProvider.notifier).duplicateSelection(),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.delete_outline_rounded, size: 19, color: Colors.redAccent),
+                    tooltip: 'حذف المحدد',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () =>
+                        ref.read(annotationProvider.notifier).deleteSelection(),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close_rounded, size: 18, color: Colors.white60),
+                    tooltip: 'إلغاء التحديد',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () =>
+                        ref.read(annotationProvider.notifier).clearSelection(),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
   }
 }
 
-/// مُعرّف إيماءات ذكي يشارك في حلبة الإيماءات (Gesture Arena):
-/// يقبل القلم الرقمي (Stylus) فوراً للرسم، ويرفض لمسات الإصبع (Touch)
-/// لتمر بشفافية تامة إلى عارض الـ PDF للتمرير والتكبير تلقائياً بدون تبديل يدوي.
+/// مُعرّف إيماءات ذكي يقبل القلم فوراً في حلبة الإيماءات ويرفض لمسات الإصبع
 class _StylusDrawingGestureRecognizer extends OneSequenceGestureRecognizer {
   bool allowFingerDrawing;
   ValueChanged<PointerDownEvent>? onDown;
@@ -298,7 +990,6 @@ class _StylusDrawingGestureRecognizer extends OneSequenceGestureRecognizer {
       return true;
     }
 
-    // رفض لمس الإصبع/راحة اليد حتى يمر مباشرة للـ PdfViewer للتمرير والزوم
     return false;
   }
 
@@ -338,32 +1029,20 @@ class _StylusDrawingGestureRecognizer extends OneSequenceGestureRecognizer {
   void didStopTrackingLastPointer(int pointer) {}
 }
 
-/// الرسام الهندسي المتقدم لضربات الحبر والأشكال بأوضاع المزج
-class _AdvancedAnnotationPainter extends CustomPainter {
+/// رسام الطبقة الثابتة للضربات والمستطيلات المكتملة (مع Cache للمسارات)
+class _CommittedAnnotationsPainter extends CustomPainter {
   final List<PdfAnnotation> annotations;
   final List<InkStroke> inkStrokes;
-  final List<InkPoint> activeInkPoints;
-  final BrushType activeBrush;
-  final double strokeSizeMultiplier;
+  final Map<String, Path> cachedPaths;
   final Size pageSizeOnScreen;
   final Size originalPdfPageSize;
-  final Rect? currentDragRect;
-  final Color activeColor;
-  final double activeOpacity;
-  final AnnotationBlendMode activeBlendMode;
 
-  _AdvancedAnnotationPainter({
+  _CommittedAnnotationsPainter({
     required this.annotations,
     required this.inkStrokes,
-    required this.activeInkPoints,
-    required this.activeBrush,
-    required this.strokeSizeMultiplier,
+    required this.cachedPaths,
     required this.pageSizeOnScreen,
     required this.originalPdfPageSize,
-    this.currentDragRect,
-    required this.activeColor,
-    required this.activeOpacity,
-    required this.activeBlendMode,
   });
 
   @override
@@ -373,7 +1052,6 @@ class _AdvancedAnnotationPainter extends CustomPainter {
       originalPdfPageSize: originalPdfPageSize,
     );
 
-    // 1. رسم الإضافات الهندسية (المستطيلات والصناديق السابقة)
     for (final annot in annotations) {
       final screenRect = CoordinateConverter.pdfRectToScreenRect(
         pdfRect: annot.pdfRect,
@@ -390,63 +1068,283 @@ class _AdvancedAnnotationPainter extends CustomPainter {
       canvas.drawRect(screenRect, paint);
     }
 
-    // 2. رسم ضربات الحبر المكتملة السابقة بعد تحويلها من إحداثيات الـ PDF إلى الشاشة الحالية
     for (final stroke in inkStrokes) {
-      final screenPoints = CoordinateConverter.pdfToScreenInkPoints(
-        pdfPoints: stroke.points,
-        pageSizeOnScreen: pageSizeOnScreen,
-        originalPdfPageSize: originalPdfPageSize,
+      if (stroke.points.isEmpty) continue;
+
+      if (stroke.brushType == BrushType.ballpoint) {
+        if (stroke.points.length == 1) {
+          final sp = CoordinateConverter.pdfPointToScreen(
+            pdfPoint: stroke.points.first.offset,
+            pageSizeOnScreen: pageSizeOnScreen,
+            originalPdfPageSize: originalPdfPageSize,
+          );
+          final dotPaint = Paint()
+            ..color = stroke.color.withOpacity(stroke.opacity)
+            ..style = PaintingStyle.fill
+            ..blendMode = stroke.blendMode;
+          canvas.drawCircle(sp, (stroke.strokeWidth * scale) * 0.5, dotPaint);
+          continue;
+        }
+
+        final path = cachedPaths.putIfAbsent(stroke.id, () {
+          final pts = CoordinateConverter.pdfToScreenInkPoints(
+            pdfPoints: stroke.points,
+            pageSizeOnScreen: pageSizeOnScreen,
+            originalPdfPageSize: originalPdfPageSize,
+          ).map((p) => p.offset).toList(growable: false);
+          return StrokeGenerator.generateCenterlinePath(pts);
+        });
+
+        final paint = Paint()
+          ..color = stroke.color.withOpacity(stroke.opacity)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = stroke.strokeWidth * scale
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round
+          ..isAntiAlias = true
+          ..blendMode = stroke.blendMode;
+
+        canvas.drawPath(path, paint);
+      } else {
+        final path = cachedPaths.putIfAbsent(stroke.id, () {
+          final screenPoints = CoordinateConverter.pdfToScreenInkPoints(
+            pdfPoints: stroke.points,
+            pageSizeOnScreen: pageSizeOnScreen,
+            originalPdfPageSize: originalPdfPageSize,
+          );
+          return StrokeGenerator.generateStrokePath(
+            points: screenPoints,
+            brushType: stroke.brushType,
+            baseStrokeWidth: stroke.strokeWidth,
+            scale: scale,
+          );
+        });
+
+        final paint = Paint()
+          ..color = stroke.color.withOpacity(stroke.opacity)
+          ..style = PaintingStyle.fill
+          ..blendMode = stroke.blendMode;
+
+        canvas.drawPath(path, paint);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _CommittedAnnotationsPainter oldDelegate) {
+    if (oldDelegate.pageSizeOnScreen != pageSizeOnScreen ||
+        oldDelegate.originalPdfPageSize != originalPdfPageSize ||
+        oldDelegate.annotations.length != annotations.length ||
+        oldDelegate.inkStrokes.length != inkStrokes.length) {
+      return true;
+    }
+    for (int i = 0; i < annotations.length; i++) {
+      if (annotations[i].id != oldDelegate.annotations[i].id) return true;
+    }
+    for (int i = 0; i < inkStrokes.length; i++) {
+      if (inkStrokes[i].id != oldDelegate.inkStrokes[i].id) return true;
+    }
+    return false;
+  }
+}
+
+/// رسام الطبقة الحية فائقة السرعة للقلم، المربع، والـ Lasso والتحريك المباشر
+class _LiveDrawingPainter extends CustomPainter {
+  final _LiveDrawNotifier notifier;
+  final String selectionSignature;
+
+  _LiveDrawingPainter(this.notifier, {this.selectionSignature = ''})
+      : super(repaint: notifier);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    // 1. رسم العناصر المحددة بالـ Lasso (ثابتة أو أثناء سحبها بالـ dragOffset)
+    if (notifier.selectionBox != null) {
+      final dx = notifier.mode == _LiveMode.dragSelection ? notifier.dragOffset.dx : 0.0;
+      final dy = notifier.mode == _LiveMode.dragSelection ? notifier.dragOffset.dy : 0.0;
+
+      canvas.save();
+      if (dx != 0.0 || dy != 0.0) {
+        canvas.translate(dx, dy);
+      }
+
+      for (final r in notifier.selectedRects) {
+        final p = Paint()
+          ..color = r.color.withOpacity(r.opacity)
+          ..style = r.isFilled ? PaintingStyle.fill : PaintingStyle.stroke
+          ..strokeWidth = r.strokeWidth
+          ..blendMode = r.blendMode;
+        canvas.drawRect(r.rect, p);
+      }
+
+      for (final s in notifier.selectedStrokes) {
+        if (s.singlePoint != null) {
+          final p = Paint()
+            ..color = s.color.withOpacity(s.opacity)
+            ..style = PaintingStyle.fill
+            ..blendMode = s.blendMode;
+          canvas.drawCircle(s.singlePoint!, s.strokeWidth * 0.5, p);
+        } else if (s.path != null) {
+          final p = Paint()
+            ..color = s.color.withOpacity(s.opacity)
+            ..style = s.isStrokeStyle ? PaintingStyle.stroke : PaintingStyle.fill
+            ..strokeWidth = s.strokeWidth
+            ..strokeCap = StrokeCap.round
+            ..strokeJoin = StrokeJoin.round
+            ..isAntiAlias = true
+            ..blendMode = s.blendMode;
+          canvas.drawPath(s.path!, p);
+        }
+      }
+
+      final box = notifier.selectionBox!;
+      final boxFill = Paint()
+        ..color = const Color(0xFF2979FF).withOpacity(0.06)
+        ..style = PaintingStyle.fill;
+      canvas.drawRect(box, boxFill);
+
+      final boxBorder = Paint()
+        ..color = const Color(0xFF2979FF)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.6;
+      _drawDashedPolyline(
+        canvas,
+        [box.topLeft, box.topRight, box.bottomRight, box.bottomLeft, box.topLeft],
+        boxBorder,
+        dash: 6.0,
+        gap: 4.0,
       );
 
-      final path = StrokeGenerator.generateStrokePath(
-        points: screenPoints,
-        brushType: stroke.brushType,
-        baseStrokeWidth: stroke.strokeWidth,
-        scale: scale,
-      );
+      canvas.restore();
+    }
+
+    // 2. رسم حلقة الـ Lasso الحية
+    if (notifier.mode == _LiveMode.lasso && notifier.lassoPoints.length >= 2) {
+      final pts = notifier.lassoPoints;
+
+      if (pts.length >= 3) {
+        final fillPath = Path()..addPolygon(pts, true);
+        canvas.drawPath(
+          fillPath,
+          Paint()
+            ..color = const Color(0xFF2979FF).withOpacity(0.09)
+            ..style = PaintingStyle.fill,
+        );
+      }
+
+      final lassoPaint = Paint()
+        ..color = const Color(0xFF2979FF)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.0
+        ..strokeCap = StrokeCap.round;
+
+      _drawDashedPolyline(canvas, pts, lassoPaint, dash: 7.0, gap: 5.0);
+
+      // خط إغلاق متقطع خفيف يربط آخر نقطة ببداية الحلقة
+      if (pts.length >= 3) {
+        final closePaint = Paint()
+          ..color = const Color(0xFF2979FF).withOpacity(0.45)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.4;
+        _drawDashedPolyline(canvas, [pts.last, pts.first], closePaint, dash: 4.0, gap: 5.0);
+      }
+      return;
+    }
+
+    // 3. رسم ضربة القلم الحية
+    if (notifier.mode == _LiveMode.ink) {
+      if (notifier.pointCount == 0) return;
+
+      if (notifier.pointCount == 1 && notifier.singlePoint != null) {
+        final dotPaint = Paint()
+          ..color = notifier.color.withOpacity(notifier.opacity)
+          ..style = PaintingStyle.fill
+          ..blendMode = notifier.blendMode;
+        canvas.drawCircle(notifier.singlePoint!, notifier.strokeWidth * 0.5, dotPaint);
+        return;
+      }
+
+      final path = notifier.liveInkPath;
+      if (path == null) return;
 
       final paint = Paint()
-        ..color = stroke.color.withOpacity(stroke.opacity)
-        ..style = PaintingStyle.fill
-        ..blendMode = stroke.blendMode;
+        ..color = notifier.color.withOpacity(notifier.opacity)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = notifier.strokeWidth
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round
+        ..isAntiAlias = true
+        ..blendMode = notifier.blendMode;
 
       canvas.drawPath(path, paint);
+
+      if (notifier.lastMid != null && notifier.lastPoint != null) {
+        canvas.drawLine(notifier.lastMid!, notifier.lastPoint!, paint);
+      }
+      return;
     }
 
-    // 3. رسم ضربة الحبر الحالية المباشرة أثناء حركة القلم
-    if (activeInkPoints.isNotEmpty) {
-      final activePath = StrokeGenerator.generateStrokePath(
-        points: activeInkPoints,
-        brushType: activeBrush,
-        sizeMultiplier: strokeSizeMultiplier,
-        scale: scale,
-      );
-
-      final activeInkPaint = Paint()
-        ..color = activeColor.withOpacity(activeOpacity)
+    // 4. رسم التظليل المستطيل الحي
+    if (notifier.mode == _LiveMode.rect && notifier.liveDragRect != null) {
+      final rect = notifier.liveDragRect!;
+      final fillPaint = Paint()
+        ..color = notifier.color.withOpacity(notifier.opacity)
         ..style = PaintingStyle.fill
-        ..blendMode = activeBrush.blendMode;
-
-      canvas.drawPath(activePath, activeInkPaint);
-    }
-
-    // 4. رسم المستطيل النشط أثناء السحب للأشكال الهندسية
-    if (currentDragRect != null) {
-      final activePaint = Paint()
-        ..color = activeColor.withOpacity(activeOpacity)
-        ..style = PaintingStyle.fill
-        ..blendMode = activeBlendMode.flutterBlendMode;
-
-      canvas.drawRect(currentDragRect!, activePaint);
+        ..blendMode = notifier.blendMode;
+      canvas.drawRect(rect, fillPaint);
 
       final borderPaint = Paint()
         ..color = Colors.white.withOpacity(0.6)
         ..style = PaintingStyle.stroke
         ..strokeWidth = 1.0;
-      canvas.drawRect(currentDragRect!, borderPaint);
+      canvas.drawRect(rect, borderPaint);
+    }
+  }
+
+  static void _drawDashedPolyline(
+    Canvas canvas,
+    List<Offset> points,
+    Paint paint, {
+    required double dash,
+    required double gap,
+  }) {
+    if (points.length < 2) return;
+    double carry = 0.0;
+    bool drawing = true;
+
+    for (int i = 0; i < points.length - 1; i++) {
+      final a = points[i];
+      final b = points[i + 1];
+      final dx = b.dx - a.dx;
+      final dy = b.dy - a.dy;
+      final segLen = math.sqrt(dx * dx + dy * dy);
+      if (segLen <= 0.001) continue;
+
+      final ux = dx / segLen;
+      final uy = dy / segLen;
+      double pos = 0.0;
+
+      while (pos < segLen) {
+        final limit = drawing ? dash : gap;
+        final step = math.min(limit - carry, segLen - pos);
+        if (drawing) {
+          canvas.drawLine(
+            Offset(a.dx + ux * pos, a.dy + uy * pos),
+            Offset(a.dx + ux * (pos + step), a.dy + uy * (pos + step)),
+            paint,
+          );
+        }
+        pos += step;
+        carry += step;
+        if (carry >= limit - 1e-4) {
+          carry = 0.0;
+          drawing = !drawing;
+        }
+      }
     }
   }
 
   @override
-  bool shouldRepaint(covariant _AdvancedAnnotationPainter oldDelegate) => true;
+  bool shouldRepaint(covariant _LiveDrawingPainter oldDelegate) =>
+      oldDelegate.selectionSignature != selectionSignature;
 }

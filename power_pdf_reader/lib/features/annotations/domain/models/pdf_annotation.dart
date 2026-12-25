@@ -43,6 +43,7 @@ enum AnnotationType {
   ballpoint,         // قلم جاف كروي
   chiselHighlighter, // قلم تظليل حر مشطوف
   eraser,            // ممحاة ذكية
+  lasso,             // أداة التحديد الحر (Lasso)
 }
 
 /// نموذج كائن التعليق التوضيحي للـ PDF (PDF Annotation)

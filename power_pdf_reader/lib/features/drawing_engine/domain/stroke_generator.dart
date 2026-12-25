@@ -6,6 +6,24 @@ import 'models/ink_point.dart';
 /// محرك تنعيم المسارات وتوليد المضلعات الديناميكية (Dynamic Spline Mesh Generator)
 /// مطبق لخوارزمية "Perfect Freehand" في دارت الصافية لمحاكاة استجابة Apple PencilKit
 class StrokeGenerator {
+  /// مسار خط مركزي فائق السرعة للقلم العادي بدون حسابات الضغط
+  static Path generateCenterlinePath(List<Offset> points) {
+    final path = Path();
+    if (points.isEmpty) return path;
+
+    path.moveTo(points.first.dx, points.first.dy);
+    if (points.length == 1) return path;
+
+    for (int i = 0; i < points.length - 1; i++) {
+      final p0 = points[i];
+      final p1 = points[i + 1];
+      final mid = Offset((p0.dx + p1.dx) * 0.5, (p0.dy + p1.dy) * 0.5);
+      path.quadraticBezierTo(p0.dx, p0.dy, mid.dx, mid.dy);
+    }
+    path.lineTo(points.last.dx, points.last.dy);
+    return path;
+  }
+
   /// توليد مسار فيكتور ناعم (Flutter Path) من سلسلة نقاط وضغط القلم
   static Path generateStrokePath({
     required List<InkPoint> points,

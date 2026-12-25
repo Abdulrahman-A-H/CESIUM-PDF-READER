@@ -17,6 +17,16 @@ enum PdfSyncStatus {
   error,
 }
 
+class _HistorySnapshot {
+  final List<PdfAnnotation> annotations;
+  final List<InkStroke> inkStrokes;
+
+  const _HistorySnapshot(this.annotations, this.inkStrokes);
+}
+
+/// مزود مستقل لحالة لوحة خيارات الأداة المفتوحة حتى لا يُعاد بناء طبقة الرسم عند فتح/إغلاق اللوحة
+final openToolPanelProvider = StateProvider<AnnotationType?>((ref) => null);
+
 /// حالة نظام الإضافات والرسم الحبري الحالي
 class AnnotationState {
   final String? currentFilePath;
@@ -24,6 +34,10 @@ class AnnotationState {
   final bool isReadOnly;
   final AnnotationType? activeTool;
   final BrushType activeBrush;
+  final Color penColor;
+  final double penThickness;
+  final Color highlighterColor;
+  final double highlighterOpacity;
   final Color activeColor;
   final double activeOpacity;
   final AnnotationBlendMode activeBlendMode;
@@ -38,15 +52,23 @@ class AnnotationState {
   final List<InkStroke> inkStrokes;
   final Set<String> embeddedInPdfIds;
   final int pdfReloadTrigger;
-  final List<dynamic> undoStack;
+  final Set<String> selectedAnnotationIds;
+  final Set<String> selectedInkStrokeIds;
+  final int? selectedPageNumber;
+  final bool canUndo;
+  final bool canRedo;
 
   const AnnotationState({
     this.currentFilePath,
     this.sourceUri,
     this.isReadOnly = false,
-    this.activeTool = AnnotationType.fountainPen,
-    this.activeBrush = BrushType.fountainPen,
-    this.activeColor = const Color(0xFFFFEB3B),
+    this.activeTool = AnnotationType.ballpoint,
+    this.activeBrush = BrushType.ballpoint,
+    this.penColor = const Color(0xFF1E88E5),
+    this.penThickness = 2.5,
+    this.highlighterColor = const Color(0xFFFFEB3B),
+    this.highlighterOpacity = 0.45,
+    this.activeColor = const Color(0xFF1E88E5),
     this.activeOpacity = 1.0,
     this.activeBlendMode = AnnotationBlendMode.multiply,
     this.strokeSizeMultiplier = 1.0,
@@ -60,10 +82,17 @@ class AnnotationState {
     this.inkStrokes = const [],
     this.embeddedInPdfIds = const {},
     this.pdfReloadTrigger = 0,
-    this.undoStack = const [],
+    this.selectedAnnotationIds = const {},
+    this.selectedInkStrokeIds = const {},
+    this.selectedPageNumber,
+    this.canUndo = false,
+    this.canRedo = false,
   });
 
   bool get isDrawingActive => activeTool != null;
+  bool get isLassoActive => activeTool == AnnotationType.lasso;
+  bool get hasSelection =>
+      selectedAnnotationIds.isNotEmpty || selectedInkStrokeIds.isNotEmpty;
   bool get isInkDrawingActive =>
       activeTool == AnnotationType.fountainPen ||
       activeTool == AnnotationType.pencil ||
@@ -80,6 +109,10 @@ class AnnotationState {
     AnnotationType? activeTool,
     bool clearActiveTool = false,
     BrushType? activeBrush,
+    Color? penColor,
+    double? penThickness,
+    Color? highlighterColor,
+    double? highlighterOpacity,
     Color? activeColor,
     double? activeOpacity,
     AnnotationBlendMode? activeBlendMode,
@@ -95,7 +128,12 @@ class AnnotationState {
     List<InkStroke>? inkStrokes,
     Set<String>? embeddedInPdfIds,
     int? pdfReloadTrigger,
-    List<dynamic>? undoStack,
+    Set<String>? selectedAnnotationIds,
+    Set<String>? selectedInkStrokeIds,
+    int? selectedPageNumber,
+    bool clearSelection = false,
+    bool? canUndo,
+    bool? canRedo,
   }) {
     return AnnotationState(
       currentFilePath: clearFilePath ? null : (currentFilePath ?? this.currentFilePath),
@@ -103,6 +141,10 @@ class AnnotationState {
       isReadOnly: isReadOnly ?? this.isReadOnly,
       activeTool: clearActiveTool ? null : (activeTool ?? this.activeTool),
       activeBrush: activeBrush ?? this.activeBrush,
+      penColor: penColor ?? this.penColor,
+      penThickness: penThickness ?? this.penThickness,
+      highlighterColor: highlighterColor ?? this.highlighterColor,
+      highlighterOpacity: highlighterOpacity ?? this.highlighterOpacity,
       activeColor: activeColor ?? this.activeColor,
       activeOpacity: activeOpacity ?? this.activeOpacity,
       activeBlendMode: activeBlendMode ?? this.activeBlendMode,
@@ -117,16 +159,32 @@ class AnnotationState {
       inkStrokes: inkStrokes ?? this.inkStrokes,
       embeddedInPdfIds: embeddedInPdfIds ?? this.embeddedInPdfIds,
       pdfReloadTrigger: pdfReloadTrigger ?? this.pdfReloadTrigger,
-      undoStack: undoStack ?? this.undoStack,
+      selectedAnnotationIds: clearSelection
+          ? const {}
+          : (selectedAnnotationIds ?? this.selectedAnnotationIds),
+      selectedInkStrokeIds: clearSelection
+          ? const {}
+          : (selectedInkStrokeIds ?? this.selectedInkStrokeIds),
+      selectedPageNumber: clearSelection
+          ? null
+          : (selectedPageNumber ?? this.selectedPageNumber),
+      canUndo: canUndo ?? this.canUndo,
+      canRedo: canRedo ?? this.canRedo,
     );
   }
 }
 
-/// متحكم إدارة الإضافات والفرش مع الحفظ التلقائي الفعلي في ملف الـ PDF الأصلي
+/// متحكم إدارة الإضافات والفرش وأداة التحديد الحر مع الحفظ التلقائي الفعلي في ملف الـ PDF
 class AnnotationNotifier extends StateNotifier<AnnotationState> {
+  static const int _maxHistory = 50;
+
   Timer? _draftTimer;
   Timer? _pdfSyncTimer;
   Future<PdfSaveResult> _saveQueue = Future.value(PdfSaveResult.ok(modifiedFile: false));
+
+  final List<_HistorySnapshot> _undoStack = [];
+  final List<_HistorySnapshot> _redoStack = [];
+  int _idSeed = 0;
 
   AnnotationNotifier() : super(const AnnotationState());
 
@@ -137,6 +195,24 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     super.dispose();
   }
 
+  String _nextId() {
+    _idSeed = (_idSeed + 1) & 0xFFFF;
+    return '${DateTime.now().microsecondsSinceEpoch}_$_idSeed';
+  }
+
+  void _pushHistorySnapshot() {
+    _undoStack.add(
+      _HistorySnapshot(
+        List<PdfAnnotation>.unmodifiable(state.annotations),
+        List<InkStroke>.unmodifiable(state.inkStrokes),
+      ),
+    );
+    if (_undoStack.length > _maxHistory) {
+      _undoStack.removeAt(0);
+    }
+    _redoStack.clear();
+  }
+
   /// تحميل تعديلات ملف معين وفحص التعديلات المضمنة فعلياً داخل الـ PDF
   Future<void> loadForFile(
     String filePath, {
@@ -145,6 +221,8 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
   }) async {
     _draftTimer?.cancel();
     _pdfSyncTimer?.cancel();
+    _undoStack.clear();
+    _redoStack.clear();
 
     state = state.copyWith(
       currentFilePath: filePath,
@@ -154,7 +232,9 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       annotations: const [],
       inkStrokes: const [],
       embeddedInPdfIds: const {},
-      undoStack: const [],
+      clearSelection: true,
+      canUndo: false,
+      canRedo: false,
       isDirty: false,
       isSaving: false,
       pdfSyncStatus: PdfSyncStatus.idle,
@@ -195,11 +275,12 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       embeddedInPdfIds: embeddedIds,
       isDirty: hasUnsyncedChanges,
       pdfSyncStatus: initialStatus,
+      canUndo: false,
+      canRedo: false,
     );
   }
 
-  /// جدولة حفظ المسودة سريعاً ثم المزامنة الفعلية داخل ملف الـ PDF الأصلي
-  void _scheduleAutoSave() {
+  void _scheduleAutoSave({bool immediatePdfIfEmbeddedTouched = false}) {
     _draftTimer?.cancel();
     _pdfSyncTimer?.cancel();
 
@@ -208,9 +289,13 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     });
 
     if (!state.isReadOnly) {
-      _pdfSyncTimer = Timer(const Duration(milliseconds: 1200), () {
+      if (immediatePdfIfEmbeddedTouched) {
         flushAutoSave(syncToPdf: true);
-      });
+      } else {
+        _pdfSyncTimer = Timer(const Duration(milliseconds: 1200), () {
+          flushAutoSave(syncToPdf: true);
+        });
+      }
     }
   }
 
@@ -235,7 +320,7 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     }
   }
 
-  /// تنفيذ الحفظ التسلسلي الآمن في ملف الـ PDF الفعلي (بدون تداخل متزامن)
+  /// تنفيذ الحفظ التسلسلي الآمن في ملف الـ PDF الفعلي
   Future<PdfSaveResult> flushAutoSave({bool syncToPdf = true}) {
     _draftTimer?.cancel();
     _pdfSyncTimer?.cancel();
@@ -324,7 +409,6 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       return pdfResult;
     }
 
-    // إذا كان الملف مفتوحاً عبر Content URI (SAF)، ننسخ التعديلات فوراً إلى الملف الأصلي في مكانه
     if (srcUri != null && srcUri.isNotEmpty && pdfResult.modifiedFile) {
       final uriSync = await IntentHandler.syncFileToContentUri(
         localPath: path,
@@ -348,11 +432,9 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       return pdfResult;
     }
 
-    // إذا تم حذف عنصر كان مضمناً مسبقاً في الـ PDF، نحدث العارض ليمحو نسخة PDFium المخزنة
     final removedEmbedded = state.embeddedInPdfIds.any((id) => !activeIds.contains(id));
     final updatedEmbedded = state.embeddedInPdfIds.where(activeIds.contains).toSet();
 
-    // التحقق إن أضيف شيء جديد أثناء الحفظ المتزامن
     final currentIdsNow = {
       ...state.annotations.map((a) => a.id),
       ...state.inkStrokes.map((s) => s.id),
@@ -373,7 +455,6 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     return pdfResult;
   }
 
-  /// حفظ نسخة جديدة من الملف المعدّل في مكان يختاره المستخدم (للملفات المحمية أو القراءة فقط)
   Future<PdfOpenResult?> saveCopyToUserLocation(String suggestedName) async {
     final path = state.currentFilePath;
     if (path == null) return null;
@@ -403,22 +484,74 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
   }
 
   void selectTool(AnnotationType? tool) {
-    if (state.activeTool == tool) {
-      state = state.copyWith(clearActiveTool: true);
-    } else {
-      BrushType brush = state.activeBrush;
-      if (tool == AnnotationType.fountainPen) brush = BrushType.fountainPen;
-      if (tool == AnnotationType.pencil) brush = BrushType.pencil;
-      if (tool == AnnotationType.ballpoint) brush = BrushType.ballpoint;
-      if (tool == AnnotationType.chiselHighlighter) brush = BrushType.chiselHighlighter;
-      if (tool == AnnotationType.eraser) brush = BrushType.eraser;
-
-      state = state.copyWith(activeTool: tool, activeBrush: brush);
+    if (tool == null) {
+      state = state.copyWith(clearActiveTool: true, clearSelection: true);
+      return;
     }
+
+    if (tool == AnnotationType.lasso) {
+      state = state.copyWith(activeTool: AnnotationType.lasso);
+      return;
+    }
+
+    if (tool == AnnotationType.highlightRect || tool == AnnotationType.boxShape) {
+      state = state.copyWith(
+        activeTool: tool,
+        activeColor: state.highlighterColor,
+        activeOpacity: state.highlighterOpacity,
+        clearSelection: true,
+      );
+      return;
+    }
+
+    BrushType brush = BrushType.ballpoint;
+    if (tool == AnnotationType.fountainPen) brush = BrushType.fountainPen;
+    if (tool == AnnotationType.pencil) brush = BrushType.pencil;
+    if (tool == AnnotationType.chiselHighlighter) brush = BrushType.chiselHighlighter;
+    if (tool == AnnotationType.eraser) brush = BrushType.eraser;
+
+    state = state.copyWith(
+      activeTool: tool,
+      activeBrush: brush,
+      activeColor: state.penColor,
+      activeOpacity: 1.0,
+      clearSelection: true,
+    );
   }
 
   void setColor(Color color) {
-    state = state.copyWith(activeColor: color);
+    if (state.activeTool == AnnotationType.highlightRect ||
+        state.activeTool == AnnotationType.boxShape) {
+      state = state.copyWith(highlighterColor: color, activeColor: color);
+    } else {
+      state = state.copyWith(penColor: color, activeColor: color);
+    }
+  }
+
+  void setPenColor(Color color) {
+    state = state.copyWith(
+      penColor: color,
+      activeColor: state.isInkDrawingActive ? color : state.activeColor,
+    );
+  }
+
+  void setPenThickness(double thickness) {
+    state = state.copyWith(penThickness: thickness.clamp(0.8, 14.0));
+  }
+
+  void setHighlighterColor(Color color) {
+    state = state.copyWith(
+      highlighterColor: color,
+      activeColor: !state.isInkDrawingActive ? color : state.activeColor,
+    );
+  }
+
+  void setHighlighterOpacity(double opacity) {
+    final clamped = opacity.clamp(0.15, 0.95);
+    state = state.copyWith(
+      highlighterOpacity: clamped,
+      activeOpacity: !state.isInkDrawingActive ? clamped : state.activeOpacity,
+    );
   }
 
   void setBlendMode(AnnotationBlendMode blendMode) {
@@ -426,7 +559,7 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
   }
 
   void setOpacity(double opacity) {
-    state = state.copyWith(activeOpacity: opacity);
+    setHighlighterOpacity(opacity);
   }
 
   void setStrokeSizeMultiplier(double multiplier) {
@@ -438,22 +571,26 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
   }
 
   void addAnnotation(PdfAnnotation annotation) {
+    _pushHistorySnapshot();
     final updatedList = [...state.annotations, annotation];
     state = state.copyWith(
       annotations: updatedList,
-      undoStack: [],
       isDirty: true,
+      canUndo: true,
+      canRedo: false,
       pdfSyncStatus: state.isReadOnly ? PdfSyncStatus.error : PdfSyncStatus.draftOnly,
     );
     _scheduleAutoSave();
   }
 
   void addInkStroke(InkStroke stroke) {
+    _pushHistorySnapshot();
     final updatedList = [...state.inkStrokes, stroke];
     state = state.copyWith(
       inkStrokes: updatedList,
-      undoStack: [],
       isDirty: true,
+      canUndo: true,
+      canRedo: false,
       pdfSyncStatus: state.isReadOnly ? PdfSyncStatus.error : PdfSyncStatus.draftOnly,
     );
     _scheduleAutoSave();
@@ -467,9 +604,12 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     }).toList();
 
     if (remainingStrokes.length != originalCount) {
+      _pushHistorySnapshot();
       state = state.copyWith(
         inkStrokes: remainingStrokes,
         isDirty: true,
+        canUndo: true,
+        canRedo: false,
         pdfSyncStatus: state.isReadOnly ? PdfSyncStatus.error : PdfSyncStatus.draftOnly,
       );
       _scheduleAutoSave();
@@ -478,62 +618,275 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     return false;
   }
 
-  void undo() {
-    if (state.inkStrokes.isNotEmpty) {
-      final lastStroke = state.inkStrokes.last;
-      final updatedList = state.inkStrokes.sublist(0, state.inkStrokes.length - 1);
-      state = state.copyWith(
-        inkStrokes: updatedList,
-        undoStack: [...state.undoStack, lastStroke],
-        isDirty: true,
-        pdfSyncStatus: state.isReadOnly ? PdfSyncStatus.error : PdfSyncStatus.draftOnly,
-      );
-      _scheduleAutoSave();
-    } else if (state.annotations.isNotEmpty) {
-      final lastAnnot = state.annotations.last;
-      final updatedList = state.annotations.sublist(0, state.annotations.length - 1);
-      state = state.copyWith(
-        annotations: updatedList,
-        undoStack: [...state.undoStack, lastAnnot],
-        isDirty: true,
-        pdfSyncStatus: state.isReadOnly ? PdfSyncStatus.error : PdfSyncStatus.draftOnly,
-      );
-      _scheduleAutoSave();
+  // ---------------------------------------------------------------------------
+  // إجراءات أداة التحديد الحر (Lasso Selection Actions)
+  // ---------------------------------------------------------------------------
+
+  void setLassoSelection({
+    required int pageNumber,
+    required Set<String> annotationIds,
+    required Set<String> inkStrokeIds,
+  }) {
+    if (annotationIds.isEmpty && inkStrokeIds.isEmpty) {
+      clearSelection();
+      return;
     }
+    state = state.copyWith(
+      selectedPageNumber: pageNumber,
+      selectedAnnotationIds: annotationIds,
+      selectedInkStrokeIds: inkStrokeIds,
+    );
+  }
+
+  void clearSelection() {
+    if (!state.hasSelection && state.selectedPageNumber == null) return;
+    state = state.copyWith(clearSelection: true);
+  }
+
+  void moveSelection(Offset pdfDelta) {
+    if (!state.hasSelection) return;
+    if (pdfDelta.dx.abs() < 0.01 && pdfDelta.dy.abs() < 0.01) return;
+
+    _pushHistorySnapshot();
+
+    final newSelectedAnnots = <String>{};
+    final newSelectedStrokes = <String>{};
+    bool embeddedTouched = false;
+
+    final updatedAnnots = state.annotations.map((a) {
+      if (!state.selectedAnnotationIds.contains(a.id)) return a;
+      if (state.embeddedInPdfIds.contains(a.id)) embeddedTouched = true;
+      final newId = _nextId();
+      newSelectedAnnots.add(newId);
+      return a.copyWith(id: newId, pdfRect: a.pdfRect.shift(pdfDelta));
+    }).toList();
+
+    final updatedStrokes = state.inkStrokes.map((s) {
+      if (!state.selectedInkStrokeIds.contains(s.id)) return s;
+      if (state.embeddedInPdfIds.contains(s.id)) embeddedTouched = true;
+      final newId = _nextId();
+      newSelectedStrokes.add(newId);
+      return InkStroke(
+        id: newId,
+        pageNumber: s.pageNumber,
+        brushType: s.brushType,
+        points: s.points
+            .map((p) => p.copyWith(x: p.x + pdfDelta.dx, y: p.y + pdfDelta.dy))
+            .toList(growable: false),
+        color: s.color,
+        strokeWidth: s.strokeWidth,
+        opacity: s.opacity,
+        blendMode: s.blendMode,
+        boundingBox: s.boundingBox.shift(pdfDelta),
+      );
+    }).toList();
+
+    state = state.copyWith(
+      annotations: updatedAnnots,
+      inkStrokes: updatedStrokes,
+      selectedAnnotationIds: newSelectedAnnots,
+      selectedInkStrokeIds: newSelectedStrokes,
+      isDirty: true,
+      canUndo: true,
+      canRedo: false,
+      pdfSyncStatus: state.isReadOnly ? PdfSyncStatus.error : PdfSyncStatus.draftOnly,
+    );
+    _scheduleAutoSave(immediatePdfIfEmbeddedTouched: embeddedTouched);
+  }
+
+  void deleteSelection() {
+    if (!state.hasSelection) return;
+    _pushHistorySnapshot();
+
+    final embeddedTouched =
+        state.selectedAnnotationIds.any(state.embeddedInPdfIds.contains) ||
+        state.selectedInkStrokeIds.any(state.embeddedInPdfIds.contains);
+
+    final updatedAnnots = state.annotations
+        .where((a) => !state.selectedAnnotationIds.contains(a.id))
+        .toList();
+    final updatedStrokes = state.inkStrokes
+        .where((s) => !state.selectedInkStrokeIds.contains(s.id))
+        .toList();
+
+    state = state.copyWith(
+      annotations: updatedAnnots,
+      inkStrokes: updatedStrokes,
+      clearSelection: true,
+      isDirty: true,
+      canUndo: true,
+      canRedo: false,
+      pdfSyncStatus: state.isReadOnly ? PdfSyncStatus.error : PdfSyncStatus.draftOnly,
+    );
+    _scheduleAutoSave(immediatePdfIfEmbeddedTouched: embeddedTouched);
+  }
+
+  void recolorSelection(Color newColor) {
+    if (!state.hasSelection) return;
+    _pushHistorySnapshot();
+
+    final newSelectedAnnots = <String>{};
+    final newSelectedStrokes = <String>{};
+    bool embeddedTouched = false;
+
+    final updatedAnnots = state.annotations.map((a) {
+      if (!state.selectedAnnotationIds.contains(a.id)) return a;
+      if (state.embeddedInPdfIds.contains(a.id)) embeddedTouched = true;
+      final newId = _nextId();
+      newSelectedAnnots.add(newId);
+      return a.copyWith(id: newId, color: newColor);
+    }).toList();
+
+    final updatedStrokes = state.inkStrokes.map((s) {
+      if (!state.selectedInkStrokeIds.contains(s.id)) return s;
+      if (state.embeddedInPdfIds.contains(s.id)) embeddedTouched = true;
+      final newId = _nextId();
+      newSelectedStrokes.add(newId);
+      return InkStroke(
+        id: newId,
+        pageNumber: s.pageNumber,
+        brushType: s.brushType,
+        points: s.points,
+        color: newColor,
+        strokeWidth: s.strokeWidth,
+        opacity: s.opacity,
+        blendMode: s.blendMode,
+        boundingBox: s.boundingBox,
+      );
+    }).toList();
+
+    state = state.copyWith(
+      annotations: updatedAnnots,
+      inkStrokes: updatedStrokes,
+      selectedAnnotationIds: newSelectedAnnots,
+      selectedInkStrokeIds: newSelectedStrokes,
+      isDirty: true,
+      canUndo: true,
+      canRedo: false,
+      pdfSyncStatus: state.isReadOnly ? PdfSyncStatus.error : PdfSyncStatus.draftOnly,
+    );
+    _scheduleAutoSave(immediatePdfIfEmbeddedTouched: embeddedTouched);
+  }
+
+  void duplicateSelection() {
+    if (!state.hasSelection) return;
+    _pushHistorySnapshot();
+
+    // إزاحة بسيطة للنسخة المكررة في فضاء الـ PDF (يميناً وللأسفل)
+    const offset = Offset(18.0, -18.0);
+    final newSelectedAnnots = <String>{};
+    final newSelectedStrokes = <String>{};
+
+    final extraAnnots = <PdfAnnotation>[];
+    for (final a in state.annotations) {
+      if (!state.selectedAnnotationIds.contains(a.id)) continue;
+      final newId = _nextId();
+      newSelectedAnnots.add(newId);
+      extraAnnots.add(
+        a.copyWith(
+          id: newId,
+          pdfRect: a.pdfRect.shift(offset),
+          createdAt: DateTime.now(),
+        ),
+      );
+    }
+
+    final extraStrokes = <InkStroke>[];
+    for (final s in state.inkStrokes) {
+      if (!state.selectedInkStrokeIds.contains(s.id)) continue;
+      final newId = _nextId();
+      newSelectedStrokes.add(newId);
+      extraStrokes.add(
+        InkStroke(
+          id: newId,
+          pageNumber: s.pageNumber,
+          brushType: s.brushType,
+          points: s.points
+              .map((p) => p.copyWith(x: p.x + offset.dx, y: p.y + offset.dy))
+              .toList(growable: false),
+          color: s.color,
+          strokeWidth: s.strokeWidth,
+          opacity: s.opacity,
+          blendMode: s.blendMode,
+          boundingBox: s.boundingBox.shift(offset),
+        ),
+      );
+    }
+
+    state = state.copyWith(
+      annotations: [...state.annotations, ...extraAnnots],
+      inkStrokes: [...state.inkStrokes, ...extraStrokes],
+      selectedAnnotationIds: newSelectedAnnots,
+      selectedInkStrokeIds: newSelectedStrokes,
+      isDirty: true,
+      canUndo: true,
+      canRedo: false,
+      pdfSyncStatus: state.isReadOnly ? PdfSyncStatus.error : PdfSyncStatus.draftOnly,
+    );
+    _scheduleAutoSave();
+  }
+
+  void undo() {
+    if (_undoStack.isEmpty) return;
+    _redoStack.add(
+      _HistorySnapshot(
+        List<PdfAnnotation>.unmodifiable(state.annotations),
+        List<InkStroke>.unmodifiable(state.inkStrokes),
+      ),
+    );
+    final prev = _undoStack.removeLast();
+
+    final prevIds = {
+      ...prev.annotations.map((a) => a.id),
+      ...prev.inkStrokes.map((s) => s.id),
+    };
+    final embeddedTouched = state.embeddedInPdfIds.any((id) => !prevIds.contains(id));
+
+    state = state.copyWith(
+      annotations: prev.annotations,
+      inkStrokes: prev.inkStrokes,
+      clearSelection: true,
+      isDirty: true,
+      canUndo: _undoStack.isNotEmpty,
+      canRedo: _redoStack.isNotEmpty,
+      pdfSyncStatus: state.isReadOnly ? PdfSyncStatus.error : PdfSyncStatus.draftOnly,
+    );
+    _scheduleAutoSave(immediatePdfIfEmbeddedTouched: embeddedTouched);
   }
 
   void redo() {
-    if (state.undoStack.isEmpty) return;
+    if (_redoStack.isEmpty) return;
+    _undoStack.add(
+      _HistorySnapshot(
+        List<PdfAnnotation>.unmodifiable(state.annotations),
+        List<InkStroke>.unmodifiable(state.inkStrokes),
+      ),
+    );
+    final next = _redoStack.removeLast();
 
-    final item = state.undoStack.last;
-    final updatedUndo = state.undoStack.sublist(0, state.undoStack.length - 1);
-
-    if (item is InkStroke) {
-      state = state.copyWith(
-        inkStrokes: [...state.inkStrokes, item],
-        undoStack: updatedUndo,
-        isDirty: true,
-        pdfSyncStatus: state.isReadOnly ? PdfSyncStatus.error : PdfSyncStatus.draftOnly,
-      );
-      _scheduleAutoSave();
-    } else if (item is PdfAnnotation) {
-      state = state.copyWith(
-        annotations: [...state.annotations, item],
-        undoStack: updatedUndo,
-        isDirty: true,
-        pdfSyncStatus: state.isReadOnly ? PdfSyncStatus.error : PdfSyncStatus.draftOnly,
-      );
-      _scheduleAutoSave();
-    }
+    state = state.copyWith(
+      annotations: next.annotations,
+      inkStrokes: next.inkStrokes,
+      clearSelection: true,
+      isDirty: true,
+      canUndo: _undoStack.isNotEmpty,
+      canRedo: _redoStack.isNotEmpty,
+      pdfSyncStatus: state.isReadOnly ? PdfSyncStatus.error : PdfSyncStatus.draftOnly,
+    );
+    _scheduleAutoSave();
   }
 
   void clearPage(int pageNumber) {
+    _pushHistorySnapshot();
     final filteredAnnots = state.annotations.where((a) => a.pageNumber != pageNumber).toList();
     final filteredStrokes = state.inkStrokes.where((s) => s.pageNumber != pageNumber).toList();
     state = state.copyWith(
       annotations: filteredAnnots,
       inkStrokes: filteredStrokes,
+      clearSelection: true,
       isDirty: true,
+      canUndo: true,
+      canRedo: false,
       pdfSyncStatus: state.isReadOnly ? PdfSyncStatus.error : PdfSyncStatus.draftOnly,
     );
     _scheduleAutoSave();

@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import '../domain/models/pdf_annotation.dart';
+import '../../drawing_engine/domain/models/brush_type.dart';
 import '../../drawing_engine/domain/models/ink_point.dart';
 
 enum PdfSaveErrorCode {
@@ -1060,6 +1061,32 @@ $xrefStart
     required String b,
   }) {
     final pts = stroke.points;
+
+    // للقلم العادي (BrushType.ballpoint): مسار خط مركزي متجانس السُمك مطابق 100% لشاشة الرسم
+    if (stroke.brushType == BrushType.ballpoint && pts.length >= 2) {
+      final sb = StringBuffer(
+        'q\n/GS1 gs\n$r $g $b RG\n${stroke.strokeWidth.toStringAsFixed(2)} w\n1 J\n1 j\n',
+      );
+      Offset prevStart = Offset(pts.first.x - originX, pts.first.y - originY);
+      sb.writeln('${prevStart.dx.toStringAsFixed(2)} ${prevStart.dy.toStringAsFixed(2)} m');
+
+      for (int i = 0; i < pts.length - 1; i++) {
+        final p0 = Offset(pts[i].x - originX, pts[i].y - originY);
+        final p1 = Offset(pts[i + 1].x - originX, pts[i + 1].y - originY);
+        final mid = Offset((p0.dx + p1.dx) * 0.5, (p0.dy + p1.dy) * 0.5);
+        final cp1 = prevStart + (p0 - prevStart) * (2.0 / 3.0);
+        final cp2 = mid + (p0 - mid) * (2.0 / 3.0);
+        sb.writeln(
+          '${cp1.dx.toStringAsFixed(2)} ${cp1.dy.toStringAsFixed(2)} ${cp2.dx.toStringAsFixed(2)} ${cp2.dy.toStringAsFixed(2)} ${mid.dx.toStringAsFixed(2)} ${mid.dy.toStringAsFixed(2)} c',
+        );
+        prevStart = mid;
+      }
+
+      final last = Offset(pts.last.x - originX, pts.last.y - originY);
+      sb.writeln('${last.dx.toStringAsFixed(2)} ${last.dy.toStringAsFixed(2)} l\nS\nQ');
+      return sb.toString();
+    }
+
     final sb = StringBuffer('q\n/GS1 gs\n$r $g $b rg\n');
 
     if (pts.length == 1) {
