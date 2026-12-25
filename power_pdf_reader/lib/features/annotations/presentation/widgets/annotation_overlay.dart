@@ -299,8 +299,11 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
   }
 
   void _onPointerDown(PointerDownEvent event) {
-    final state = ref.read(annotationProvider);
-    if (!state.isDrawingActive) return;
+    var state = ref.read(annotationProvider);
+    final isStylus = event.kind == PointerDeviceKind.stylus ||
+        event.kind == PointerDeviceKind.invertedStylus;
+
+    if (!state.isDrawingActive && !isStylus) return;
 
     _closeOpenPanelIfAny();
 
@@ -311,6 +314,13 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
       _activePointerId = event.pointer;
       _eraseAtScreenPos(localPos);
       return;
+    }
+
+    // عند الكتابة بالستايلس أثناء وضع التصفح، يتم تفعيل أداة القلم الأخيرة تلقائياً
+    if (!state.isDrawingActive && isStylus) {
+      ref.read(annotationProvider.notifier).activateStylusTool();
+      state = ref.read(annotationProvider);
+      if (!state.isDrawingActive) return;
     }
 
     // وضع أداة التحديد الحر (Lasso Tool)
@@ -389,12 +399,12 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
     if (_activePointerId != null && event.pointer != _activePointerId) return;
 
     final state = ref.read(annotationProvider);
-    if (!state.isDrawingActive) return;
+    final isInvertedStylus = event.kind == PointerDeviceKind.invertedStylus;
+    if (!state.isDrawingActive && !isInvertedStylus) return;
 
     final localPos = event.localPosition;
 
-    if (event.kind == PointerDeviceKind.invertedStylus ||
-        state.activeTool == AnnotationType.eraser) {
+    if (isInvertedStylus || state.activeTool == AnnotationType.eraser) {
       _eraseAtScreenPos(localPos);
       return;
     }
@@ -842,22 +852,19 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
             ),
           ),
         ),
-        if (annotState.isDrawingActive)
-          RepaintBoundary(
-            child: CustomPaint(
-              size: widget.pageSizeOnScreen,
-              painter: _LiveDrawingPainter(
-                _liveNotifier,
-                selectionSignature: selectionSig,
-              ),
+        RepaintBoundary(
+          child: CustomPaint(
+            size: widget.pageSizeOnScreen,
+            painter: _LiveDrawingPainter(
+              _liveNotifier,
+              selectionSignature: selectionSig,
             ),
           ),
+        ),
       ],
     );
 
-    if (!annotState.isDrawingActive) {
-      return IgnorePointer(child: layers);
-    }
+    final allowFingerHere = annotState.isDrawingActive && annotState.drawWithFinger;
 
     final gestureLayer = RawGestureDetector(
       behavior: HitTestBehavior.translucent,
@@ -865,7 +872,7 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
         _StylusDrawingGestureRecognizer:
             GestureRecognizerFactoryWithHandlers<_StylusDrawingGestureRecognizer>(
           () => _StylusDrawingGestureRecognizer(
-            allowFingerDrawing: annotState.drawWithFinger,
+            allowFingerDrawing: allowFingerHere,
             onDown: _onPointerDown,
             onMove: _onPointerMove,
             onUp: _onPointerUp,
@@ -873,7 +880,7 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
           ),
           (_StylusDrawingGestureRecognizer instance) {
             instance
-              ..allowFingerDrawing = annotState.drawWithFinger
+              ..allowFingerDrawing = allowFingerHere
               ..onDown = _onPointerDown
               ..onMove = _onPointerMove
               ..onUp = _onPointerUp

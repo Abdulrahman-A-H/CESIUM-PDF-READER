@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pdfrx/pdfrx.dart';
@@ -12,6 +13,7 @@ import '../../dark_mode/domain/page_type_detector.dart';
 import '../../dark_mode/domain/dark_mode_filters.dart';
 import '../../dark_mode/presentation/controllers/dark_mode_controller.dart';
 import '../../dark_mode/presentation/widgets/dark_mode_dialog.dart';
+import '../../drawing_engine/domain/stylus_input_filter.dart';
 import '../../palette/presentation/widgets/docked_annotation_toolbar.dart';
 import '../../fast_scroller/presentation/widgets/fast_scroller_thumb.dart';
 
@@ -370,7 +372,7 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
               child: Stack(
                 children: [
                   (() {
-                    final viewer = PdfViewer.file(
+                    Widget viewer = PdfViewer.file(
                       widget.filePath,
                       key: ValueKey('pdf_${widget.filePath}_${annotState.pdfReloadTrigger}'),
                       controller: _pdfController,
@@ -413,9 +415,28 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
                       ),
                     );
                     if (activeFilter != null) {
-                      return ColorFiltered(colorFilter: activeFilter, child: viewer);
+                      viewer = ColorFiltered(colorFilter: activeFilter, child: viewer);
                     }
-                    return viewer;
+                    // تمييز القلم عن راحة اليد على مستوى العارض لمنع تحريك الصفحة أثناء اتكاء اليد
+                    return Listener(
+                      behavior: HitTestBehavior.translucent,
+                      onPointerHover: StylusInputFilter.trackPointer,
+                      onPointerDown: StylusInputFilter.trackPointer,
+                      onPointerUp: StylusInputFilter.trackPointer,
+                      onPointerCancel: StylusInputFilter.trackPointer,
+                      child: RawGestureDetector(
+                        behavior: HitTestBehavior.translucent,
+                        gestures: <Type, GestureRecognizerFactory>{
+                          _PalmRejectionGestureRecognizer:
+                              GestureRecognizerFactoryWithHandlers<
+                                  _PalmRejectionGestureRecognizer>(
+                            () => _PalmRejectionGestureRecognizer(),
+                            (_PalmRejectionGestureRecognizer instance) {},
+                          ),
+                        },
+                        child: viewer,
+                      ),
+                    );
                   })(),
                   FastScrollerThumb(
                     currentPage: _currentPage,
@@ -438,4 +459,34 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
       ),
     );
   }
+}
+
+/// مُعرّف رفض راحة اليد على مستوى العارض: يبتلع لمسات راحة اليد فقط أثناء استخدام القلم
+/// ويترك لمسات الإصبع العادية تمر بحرية تامة للتمرير والتكبير
+class _PalmRejectionGestureRecognizer extends OneSequenceGestureRecognizer {
+  @override
+  bool isPointerAllowed(PointerDownEvent event) {
+    return event.kind == PointerDeviceKind.touch &&
+        StylusInputFilter.isPalmEvent(event);
+  }
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    super.addAllowedPointer(event);
+    startTrackingPointer(event.pointer, event.transform);
+    resolve(GestureDisposition.accepted);
+  }
+
+  @override
+  void handleEvent(PointerEvent event) {
+    if (event is PointerUpEvent || event is PointerCancelEvent) {
+      stopTrackingPointer(event.pointer);
+    }
+  }
+
+  @override
+  String get debugDescription => 'palm_rejection';
+
+  @override
+  void didStopTrackingLastPointer(int pointer) {}
 }

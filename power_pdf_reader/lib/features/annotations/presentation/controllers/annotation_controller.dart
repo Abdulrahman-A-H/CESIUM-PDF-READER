@@ -33,6 +33,7 @@ class AnnotationState {
   final String? sourceUri;
   final bool isReadOnly;
   final AnnotationType? activeTool;
+  final AnnotationType lastStylusTool;
   final BrushType activeBrush;
   final Color penColor;
   final double penThickness;
@@ -63,6 +64,7 @@ class AnnotationState {
     this.sourceUri,
     this.isReadOnly = false,
     this.activeTool = AnnotationType.ballpoint,
+    this.lastStylusTool = AnnotationType.ballpoint,
     this.activeBrush = BrushType.ballpoint,
     this.penColor = const Color(0xFF1E88E5),
     this.penThickness = 2.5,
@@ -108,6 +110,7 @@ class AnnotationState {
     bool? isReadOnly,
     AnnotationType? activeTool,
     bool clearActiveTool = false,
+    AnnotationType? lastStylusTool,
     BrushType? activeBrush,
     Color? penColor,
     double? penThickness,
@@ -140,6 +143,7 @@ class AnnotationState {
       sourceUri: clearSourceUri ? null : (sourceUri ?? this.sourceUri),
       isReadOnly: isReadOnly ?? this.isReadOnly,
       activeTool: clearActiveTool ? null : (activeTool ?? this.activeTool),
+      lastStylusTool: lastStylusTool ?? this.lastStylusTool,
       activeBrush: activeBrush ?? this.activeBrush,
       penColor: penColor ?? this.penColor,
       penThickness: penThickness ?? this.penThickness,
@@ -490,13 +494,17 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     }
 
     if (tool == AnnotationType.lasso) {
-      state = state.copyWith(activeTool: AnnotationType.lasso);
+      state = state.copyWith(
+        activeTool: AnnotationType.lasso,
+        lastStylusTool: AnnotationType.lasso,
+      );
       return;
     }
 
     if (tool == AnnotationType.highlightRect || tool == AnnotationType.boxShape) {
       state = state.copyWith(
         activeTool: tool,
+        lastStylusTool: tool,
         activeColor: state.highlighterColor,
         activeOpacity: state.highlighterOpacity,
         clearSelection: true,
@@ -512,11 +520,18 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
 
     state = state.copyWith(
       activeTool: tool,
+      lastStylusTool: tool,
       activeBrush: brush,
       activeColor: state.penColor,
       activeOpacity: 1.0,
       clearSelection: true,
     );
+  }
+
+  /// تفعيل آخر أداة قلم تلقائياً عند لمس الشاشة بالستايلس أثناء وضع التصفح
+  void activateStylusTool() {
+    if (state.activeTool != null) return;
+    selectTool(state.lastStylusTool);
   }
 
   void setColor(Color color) {

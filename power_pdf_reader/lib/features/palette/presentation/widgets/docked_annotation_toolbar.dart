@@ -72,10 +72,10 @@ class DockedAnnotationToolbar extends ConsumerWidget {
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    // 1. التصفح وتحديد النص
+                    // 1. التصفح وتحديد النص بالإصبع (مع استمرار عمل القلم تلقائياً)
                     AnimatedToolItem(
                       icon: Icons.pan_tool_outlined,
-                      tooltip: 'تصفح وتحديد النص',
+                      tooltip: 'تصفح وتحديد النص بالإصبع (والكتابة بالستايلس تلقائياً)',
                       isSelected: !state.isDrawingActive,
                       activeColor: const Color(0xFF2979FF),
                       onTap: () {
@@ -125,12 +125,12 @@ class DockedAnnotationToolbar extends ConsumerWidget {
                     Container(height: 24, width: 1, color: Colors.white12),
                     const SizedBox(width: 12),
 
-                    // تبديل الرسم بالإصبع (مغلق افتراضياً عند استخدام الـ Stylus)
+                    // تبديل الرسم بالإصبع (مغلق افتراضياً: الإصبع للتمرير والزوم والستايلس للكتابة)
                     AnimatedToolItem(
                       icon: Icons.touch_app_rounded,
                       tooltip: state.drawWithFinger
                           ? 'الرسم بالإصبع مفعّل'
-                          : 'وضع القلم فقط (الإصبع للتمرير والزوم)',
+                          : 'فصل تلقائي: الإصبع للتمرير والزوم، والقلم للكتابة',
                       isSelected: state.drawWithFinger,
                       activeColor: const Color(0xFF00E676),
                       onTap: notifier.toggleFingerDrawing,
