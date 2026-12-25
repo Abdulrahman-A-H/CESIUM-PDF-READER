@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:path/path.dart' as p;
 import '../../../core/models/pdf_file_info.dart';
+import '../../../core/services/intent_handler.dart';
 import '../../../core/services/permission_service.dart';
 import '../../../core/services/recent_files_service.dart';
 import '../../../core/theme/app_theme.dart';
@@ -103,9 +104,22 @@ class _LandingScreenState extends State<LandingScreen> {
     }
   }
 
-  /// اختيار ملف PDF من ذاكرة الهاتف عبر مستعرض الملفات
+  /// اختيار ملف PDF من ذاكرة الهاتف عبر مستعرض النظام (SAF) بدون نسخ Cache منفصلة
   Future<void> _pickFile() async {
     try {
+      if (Platform.isAndroid) {
+        final doc = await IntentHandler.pickPdfDocument();
+        if (doc != null) {
+          _openPdf(
+            filePath: doc.path,
+            fileName: doc.name,
+            sourceUri: doc.sourceUri,
+            isWritable: doc.isWritable,
+          );
+        }
+        return;
+      }
+
       final result = await FilePicker.platform.pickFiles(
         type: FileType.custom,
         allowedExtensions: ['pdf'],
@@ -129,16 +143,37 @@ class _LandingScreenState extends State<LandingScreen> {
   }
 
   /// فتح شاشة القراءة وتسجيل الملف في القائمة الأخيرة
-  void _openPdf({
+  Future<void> _openPdf({
     required String filePath,
     required String fileName,
+    String? sourceUri,
+    bool isWritable = true,
     int? fileSize,
     int initialPage = 1,
-  }) {
+  }) async {
+    String resolvedPath = filePath;
+    String resolvedName = fileName;
+    String? resolvedSourceUri = sourceUri;
+    bool resolvedWritable = isWritable;
+
+    // إذا كان الملف من السجل ومرتبطاً بـ Content URI، نحدّث نسخة العمل من الملف الأصلي
+    if (Platform.isAndroid && sourceUri != null && sourceUri.isNotEmpty) {
+      final refreshed = await IntentHandler.resolveContentUri(sourceUri);
+      if (refreshed != null) {
+        resolvedPath = refreshed.path;
+        resolvedName = refreshed.name;
+        resolvedSourceUri = refreshed.sourceUri;
+        resolvedWritable = refreshed.isWritable;
+      }
+    }
+
+    if (!mounted) return;
+
     // تسجيل الملف في السجل
     RecentFilesService.recordFileOpened(
-      filePath: filePath,
-      fileName: fileName,
+      filePath: resolvedPath,
+      fileName: resolvedName,
+      sourceUri: resolvedSourceUri,
       sizeInBytes: fileSize,
       pageNumber: initialPage,
     );
@@ -147,8 +182,10 @@ class _LandingScreenState extends State<LandingScreen> {
       context,
       MaterialPageRoute(
         builder: (context) => PdfViewerScreen(
-          filePath: filePath,
-          fileName: fileName,
+          filePath: resolvedPath,
+          fileName: resolvedName,
+          sourceUri: resolvedSourceUri,
+          isWritable: resolvedWritable,
           initialPage: initialPage,
         ),
       ),
@@ -176,7 +213,7 @@ class _LandingScreenState extends State<LandingScreen> {
             ),
             const SizedBox(width: 12),
             const Text(
-              'Power PDF Reader',
+              'CAESIUM PDF Reader',
               style: TextStyle(fontWeight: FontWeight.bold, fontSize: 20),
             ),
           ],
@@ -395,6 +432,8 @@ class _LandingScreenState extends State<LandingScreen> {
                               _openPdf(
                                 filePath: item.path,
                                 fileName: item.name,
+                                sourceUri: item.sourceUri,
+                                isWritable: _hasStoragePermission || item.sourceUri != null,
                                 fileSize: item.sizeInBytes,
                                 initialPage: item.lastPageNumber,
                               );
@@ -439,6 +478,7 @@ class _LandingScreenState extends State<LandingScreen> {
                               _openPdf(
                                 filePath: item.path,
                                 fileName: item.name,
+                                isWritable: _hasStoragePermission,
                                 fileSize: item.sizeInBytes,
                               );
                             },

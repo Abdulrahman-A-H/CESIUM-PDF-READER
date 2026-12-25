@@ -10,24 +10,24 @@ void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   // فحص ما إذا تم تشغيل التطبيق لفتح ملف PDF خارجي (من واتساب أو مدير الملفات)
-  String? initialPdfPath;
+  PdfOpenResult? initialDoc;
   try {
-    initialPdfPath = await IntentHandler.getInitialPdfUri();
+    initialDoc = await IntentHandler.getInitialPdfDocument();
   } catch (e) {
-    debugPrint('Error getting initial PDF URI: $e');
+    debugPrint('Error getting initial PDF document: $e');
   }
 
   runApp(
     ProviderScope(
-      child: PowerPdfApp(initialPdfPath: initialPdfPath),
+      child: PowerPdfApp(initialDoc: initialDoc),
     ),
   );
 }
 
 class PowerPdfApp extends StatefulWidget {
-  final String? initialPdfPath;
+  final PdfOpenResult? initialDoc;
 
-  const PowerPdfApp({super.key, this.initialPdfPath});
+  const PowerPdfApp({super.key, this.initialDoc});
 
   @override
   State<PowerPdfApp> createState() => _PowerPdfAppState();
@@ -40,22 +40,25 @@ class _PowerPdfAppState extends State<PowerPdfApp> {
   void initState() {
     super.initState();
     // الاستماع لأي ملفات PDF تفتح أثناء عمل التطبيق
-    IntentHandler.listenForIncomingPdf((uri) {
-      _openExternalPdf(uri);
+    IntentHandler.listenForIncomingPdf((doc) {
+      _openExternalPdf(doc);
     });
   }
 
-  void _openExternalPdf(String path) {
-    final file = File(path);
-    final fileName = file.uri.pathSegments.isNotEmpty
-        ? file.uri.pathSegments.last
-        : 'Document.pdf';
+  void _openExternalPdf(PdfOpenResult doc) {
+    final fileName = doc.name.isNotEmpty
+        ? doc.name
+        : (File(doc.path).uri.pathSegments.isNotEmpty
+            ? File(doc.path).uri.pathSegments.last
+            : 'Document.pdf');
 
     _navigatorKey.currentState?.push(
       MaterialPageRoute(
         builder: (context) => PdfViewerScreen(
-          filePath: path,
+          filePath: doc.path,
           fileName: fileName,
+          sourceUri: doc.sourceUri,
+          isWritable: doc.isWritable,
         ),
       ),
     );
@@ -63,15 +66,18 @@ class _PowerPdfAppState extends State<PowerPdfApp> {
 
   @override
   Widget build(BuildContext context) {
+    final doc = widget.initialDoc;
     return MaterialApp(
       navigatorKey: _navigatorKey,
-      title: 'Power PDF',
+      title: 'CAESIUM PDF Reader',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.darkTheme,
-      home: widget.initialPdfPath != null
+      home: doc != null
           ? PdfViewerScreen(
-              filePath: widget.initialPdfPath!,
-              fileName: File(widget.initialPdfPath!).uri.pathSegments.last,
+              filePath: doc.path,
+              fileName: doc.name,
+              sourceUri: doc.sourceUri,
+              isWritable: doc.isWritable,
             )
           : const LandingScreen(),
     );

@@ -45,7 +45,7 @@
 
 ## 2. جدول مقارنة المزايا وأبرز نقاط القوة المقتبسة
 
-| الميزة | Xodo PDF | PDF-XChange Editor | تطبيقنا المقترح (Flutter Power PDF) |
+| الميزة | Xodo PDF | PDF-XChange Editor | تطبيقنا المقترح (Flutter CAESIUM PDF Reader) |
 | :--- | :--- | :--- | :--- |
 | **محرك العرض (Engine)** | Apryse SDK عالي السرعة | محرك C++ فائق السرعة وخفيف | **Google PDFium** عبر Dart FFI (أداء 60-120 FPS بدون لاغ) |
 | **أوضاع المزج (Blend Modes)** | غير مدعوم (فقط شفافية عادية Opacity) | **مدعوم باحترافية** (Multiply, Screen, Overlay...) | **مدعوم بالكامل** لكل الأشكال والفرش ومطابق لمواصفات PDF القياسية |

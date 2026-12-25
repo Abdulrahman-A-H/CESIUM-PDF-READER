@@ -1,4 +1,4 @@
-# 🚀 Power PDF Reader for Android (Flutter)
+# 🚀 CAESIUM PDF Reader for Android (Flutter)
 
 > **قارئ ومحرر PDF احترافي يجمع بين خفة وسرعة Xodo PDF، وعمق أوضاع المزج في PDF-XChange، وفخامة أقلام iPad و Apple PencilKit.**
 
@@ -70,10 +70,10 @@ power_pdf_reader/
 ### كيف تحصل على ملف الـ APK من GitHub؟
 1. ارفع المشروع إلى مستودعك على **GitHub** (`git push origin master`).
 2. توجه إلى تبويب **Actions** في صفحة المستودع على GitHub.
-3. ستجد مهمة **Build Power PDF Android APK** تعمل تلقائياً.
+3. ستجد مهمة **Build CAESIUM PDF Reader Android APK** تعمل تلقائياً.
 4. بمجرد انتهاء البناء (أقل من 3 دقائق)، ستجد ملفات الـ APK الجاهزة للتثبيت المباشر في قسم **Artifacts**:
-   - `Power-PDF-Universal-Release-APK` (ملف APK شامل يعمل على كافة المعالجات).
-   - `Power-PDF-Split-ABI-APKs` (ملفات APK مخففة ومخصصة لمعالجات arm64-v8a وغيرها).
+   - `CAESIUM-PDF-Reader-Universal-Release-APK` (ملف APK شامل يعمل على كافة المعالجات).
+   - `CAESIUM-PDF-Reader-Split-ABI-APKs` (ملفات APK مخففة ومخصصة لمعالجات arm64-v8a وغيرها).
 
 ---
 
