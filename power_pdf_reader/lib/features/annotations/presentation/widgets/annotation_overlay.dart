@@ -9,6 +9,7 @@ import '../../../drawing_engine/domain/models/brush_type.dart';
 import '../../../drawing_engine/domain/models/ink_point.dart';
 import '../../../drawing_engine/domain/stylus_input_filter.dart';
 import '../../../drawing_engine/domain/stroke_generator.dart';
+import '../../../palette/presentation/widgets/advanced_color_picker_sheet.dart';
 
 enum _LiveMode { none, ink, rect, lasso, dragSelection }
 
@@ -725,66 +726,32 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
     _liveNotifier.resetTransient();
   }
 
-  void _openSelectionColorSheet() {
-    const palette = [
-      Color(0xFF1E88E5),
-      Color(0xFF111111),
-      Color(0xFFE53935),
-      Color(0xFF2E7D32),
-      Color(0xFF8E24AA),
-      Color(0xFFFFEB3B),
-      Color(0xFF00E676),
-      Color(0xFF00E5FF),
-      Color(0xFFFF4081),
-      Color(0xFFFF9100),
-    ];
+  Future<void> _openSelectionColorSheet() async {
+    final state = ref.read(annotationProvider);
+    Color initialColor = state.penColor;
+    bool isHighlighter = false;
+    if (state.selectedAnnotationIds.isNotEmpty) {
+      final match = state.annotations.where((a) => state.selectedAnnotationIds.contains(a.id));
+      if (match.isNotEmpty) {
+        initialColor = match.first.color;
+        isHighlighter = true;
+      }
+    } else if (state.selectedInkStrokeIds.isNotEmpty) {
+      final match = state.inkStrokes.where((s) => state.selectedInkStrokeIds.contains(s.id));
+      if (match.isNotEmpty) {
+        initialColor = match.first.color;
+      }
+    }
 
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: const Color(0xFF1E1E1E),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (ctx) {
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'تغيير لون العناصر المحددة',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 14),
-                Wrap(
-                  spacing: 12,
-                  runSpacing: 12,
-                  children: palette.map((c) {
-                    return GestureDetector(
-                      onTap: () {
-                        ref.read(annotationProvider.notifier).recolorSelection(c);
-                        Navigator.pop(ctx);
-                      },
-                      child: Container(
-                        width: 36,
-                        height: 36,
-                        decoration: BoxDecoration(
-                          color: c,
-                          shape: BoxShape.circle,
-                          border: Border.all(color: Colors.white24, width: 1.5),
-                        ),
-                      ),
-                    );
-                  }).toList(),
-                ),
-              ],
-            ),
-          ),
-        );
-      },
+    final result = await AdvancedColorPickerSheet.show(
+      context,
+      initialColor: initialColor,
+      showOpacitySlider: false,
+      isHighlighter: isHighlighter,
     );
+    if (result != null && mounted) {
+      ref.read(annotationProvider.notifier).recolorSelection(result.color);
+    }
   }
 
   @override

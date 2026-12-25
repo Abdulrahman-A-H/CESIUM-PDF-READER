@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:power_pdf_reader/features/annotations/domain/models/pdf_annotation.dart';
 import 'package:power_pdf_reader/features/annotations/presentation/controllers/annotation_controller.dart';
 import 'package:power_pdf_reader/features/annotations/presentation/widgets/blend_mode_selector_dialog.dart';
+import 'advanced_color_picker_sheet.dart';
 import 'animated_tool_item.dart';
 
 /// شريط الأدوات المركّز أسفل الشاشة مع لوحات خيارات منبثقة لكل أداة
@@ -338,6 +339,8 @@ class _PenOptionsPanel extends StatelessWidget {
               _ColorWheelTrigger(
                 selectedColor: color,
                 onColorChanged: onColorChanged,
+                showOpacitySlider: false,
+                isHighlighter: false,
               ),
               const SizedBox(width: 10),
               Expanded(
@@ -517,7 +520,11 @@ class _HighlighterOptionsPanel extends StatelessWidget {
             children: [
               _ColorWheelTrigger(
                 selectedColor: color,
+                initialOpacity: opacity,
+                showOpacitySlider: true,
+                isHighlighter: true,
                 onColorChanged: onColorChanged,
+                onOpacityChanged: onOpacityChanged,
               ),
               const SizedBox(width: 10),
               Expanded(
@@ -615,77 +622,36 @@ class _HighlighterOptionsPanel extends StatelessWidget {
 
 class _ColorWheelTrigger extends StatelessWidget {
   final Color selectedColor;
+  final double initialOpacity;
+  final bool showOpacitySlider;
+  final bool isHighlighter;
   final ValueChanged<Color> onColorChanged;
+  final ValueChanged<double>? onOpacityChanged;
 
   const _ColorWheelTrigger({
     required this.selectedColor,
     required this.onColorChanged,
+    this.initialOpacity = 1.0,
+    this.showOpacitySlider = false,
+    this.isHighlighter = false,
+    this.onOpacityChanged,
   });
 
-  static const _fullPalette = [
-    Color(0xFF000000), Color(0xFF424242), Color(0xFF757575), Color(0xFFBDBDBD), Color(0xFFFFFFFF),
-    Color(0xFFD32F2F), Color(0xFFC2185B), Color(0xFF7B1FA2), Color(0xFF512DA8), Color(0xFF303F9F),
-    Color(0xFF1976D2), Color(0xFF0288D1), Color(0xFF0097A7), Color(0xFF00796B), Color(0xFF388E3C),
-    Color(0xFF689F38), Color(0xFFAFB42B), Color(0xFFFBC02D), Color(0xFFFFA000), Color(0xFFF57C00),
-    Color(0xFFE64A19), Color(0xFF5D4037), Color(0xFFFFEB3B), Color(0xFF00E676), Color(0xFF00E5FF),
-  ];
-
-  void _open(BuildContext context) {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: const Color(0xFF1E1E1E),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (ctx) {
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Row(
-                  children: [
-                    Icon(Icons.palette_rounded, color: Colors.amber, size: 22),
-                    SizedBox(width: 8),
-                    Text(
-                      'لوحة الألوان الكاملة',
-                      style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                Wrap(
-                  spacing: 12,
-                  runSpacing: 12,
-                  children: _fullPalette.map((c) {
-                    final isCurrent = c.value == selectedColor.value;
-                    return GestureDetector(
-                      onTap: () {
-                        onColorChanged(c);
-                        Navigator.pop(ctx);
-                      },
-                      child: Container(
-                        width: 38,
-                        height: 38,
-                        decoration: BoxDecoration(
-                          color: c,
-                          shape: BoxShape.circle,
-                          border: isCurrent
-                              ? Border.all(color: Colors.white, width: 3)
-                              : Border.all(color: Colors.white24, width: 1),
-                        ),
-                      ),
-                    );
-                  }).toList(),
-                ),
-              ],
-            ),
-          ),
-        );
-      },
+  Future<void> _open(BuildContext context) async {
+    final result = await AdvancedColorPickerSheet.show(
+      context,
+      initialColor: selectedColor,
+      initialOpacity: initialOpacity,
+      showOpacitySlider: showOpacitySlider,
+      minOpacity: isHighlighter ? 0.15 : 0.0,
+      maxOpacity: isHighlighter ? 0.95 : 1.0,
+      isHighlighter: isHighlighter,
     );
+    if (result == null) return;
+    onColorChanged(result.color);
+    if (showOpacitySlider && onOpacityChanged != null) {
+      onOpacityChanged!(result.opacity);
+    }
   }
 
   @override
