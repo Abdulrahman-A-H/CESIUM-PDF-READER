@@ -46,19 +46,23 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
   PdfDocument? _document;
   List<PdfOutlineNode> _outline = const [];
   bool _isOutlineLoading = false;
-  int _currentPage = 1;
   int _totalPages = 0;
   bool _isDocumentLoaded = false;
   bool _showToolbar = true;
   bool _toolbarAtTop = false;
+  bool _textSelectionEnabled = false;
   bool _isExiting = false;
-  PageContentType _currentPageType = PageContentType.scannedRaster;
+  late final ValueNotifier<int> _currentPageNotifier;
+  final ValueNotifier<PageContentType> _currentPageTypeNotifier =
+      ValueNotifier<PageContentType>(PageContentType.scannedRaster);
+
+  int get _currentPage => _currentPageNotifier.value;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _currentPage = widget.initialPage;
+    _currentPageNotifier = ValueNotifier<int>(widget.initialPage);
     _pdfController = PdfViewerController();
 
     Future.microtask(() {
@@ -75,6 +79,8 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _currentPageNotifier.dispose();
+    _currentPageTypeNotifier.dispose();
     StylusInputFilter.reset();
     PageTypeDetector.clearCache(widget.filePath);
     super.dispose();
@@ -236,7 +242,7 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
   /// تحديث الصفحة وفحص نوع محتواها تلقائياً (Scanned vs Vector)
   void _onPageChanged(int? pageNumber) async {
     if (pageNumber != null && pageNumber != _currentPage) {
-      setState(() => _currentPage = pageNumber);
+      _currentPageNotifier.value = pageNumber;
 
       RecentFilesService.recordFileOpened(
         filePath: widget.filePath,
@@ -252,55 +258,18 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
           documentPath: widget.filePath,
           page: page,
         );
-        if (mounted && type != _currentPageType) {
-          setState(() => _currentPageType = type);
+        if (mounted && type != _currentPageTypeNotifier.value) {
+          _currentPageTypeNotifier.value = type;
         }
       }
     }
   }
 
-  Widget _buildSyncIndicator(AnnotationState annotState) {
-    if (annotState.isSaving || annotState.pdfSyncStatus == PdfSyncStatus.saving) {
-      return const Padding(
-        padding: EdgeInsets.symmetric(horizontal: 8),
-        child: Center(
-          child: SizedBox(
-            width: 18,
-            height: 18,
-            child: CircularProgressIndicator(strokeWidth: 2, color: AppTheme.accentAmber),
-          ),
-        ),
-      );
-    }
-
-    switch (annotState.pdfSyncStatus) {
-      case PdfSyncStatus.savedToPdf:
-        return IconButton(
-          icon: const Icon(Icons.cloud_done_rounded, size: 20, color: Color(0xFF00E676)),
-          tooltip: 'تم الحفظ فعلياً داخل ملف الـ PDF',
-          onPressed: _manualSaveOrInspect,
-        );
-      case PdfSyncStatus.draftOnly:
-        return IconButton(
-          icon: const Icon(Icons.sync_rounded, size: 20, color: AppTheme.accentAmber),
-          tooltip: 'محفوظ كمسودة — سيُحفظ في الـ PDF عند الخروج (اضغط للحفظ الآن)',
-          onPressed: _manualSaveOrInspect,
-        );
-      case PdfSyncStatus.error:
-        return IconButton(
-          icon: const Icon(Icons.warning_amber_rounded, size: 21, color: Colors.redAccent),
-          tooltip: annotState.pdfSyncError ?? 'تعذر الحفظ في ملف الـ PDF الأصلي',
-          onPressed: _manualSaveOrInspect,
-        );
-      case PdfSyncStatus.idle:
-      case PdfSyncStatus.saving:
-        return const SizedBox.shrink();
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
-    final annotState = ref.watch(annotationProvider);
+    final pdfReloadTrigger = ref.watch(
+      annotationProvider.select((s) => s.pdfReloadTrigger),
+    );
     final darkModeState = ref.watch(darkModeProvider);
     final file = File(widget.filePath);
 
@@ -325,11 +294,6 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
       );
     }
 
-    final activeFilter = DarkModeFilters.getFilterForPage(
-      preset: darkModeState.preset,
-      pageType: _currentPageType,
-    );
-
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, result) {
@@ -342,11 +306,14 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
         backgroundColor: darkModeState.isDarkModeActive
             ? AppTheme.darkBackground
             : const Color(0xFFEBEBEB),
-        endDrawer: OutlineDrawer(
-          outline: _outline,
-          isLoading: _isOutlineLoading,
-          currentPage: _currentPage,
-          onSelectDest: _jumpToOutlineDest,
+        endDrawer: ValueListenableBuilder<int>(
+          valueListenable: _currentPageNotifier,
+          builder: (context, currentPage, _) => OutlineDrawer(
+            outline: _outline,
+            isLoading: _isOutlineLoading,
+            currentPage: currentPage,
+            onSelectDest: _jumpToOutlineDest,
+          ),
         ),
         appBar: AppBar(
           title: Column(
@@ -359,14 +326,37 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
                 style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
               ),
               if (_isDocumentLoaded)
-                Text(
-                  'صفحة $_currentPage من $_totalPages • ${_currentPageType == PageContentType.scannedRaster ? "ممسوح ضوئياً" : "نص رقمي"}',
-                  style: TextStyle(fontSize: 11, color: Colors.white.withOpacity(0.6)),
+                ValueListenableBuilder<int>(
+                  valueListenable: _currentPageNotifier,
+                  builder: (context, currentPage, _) {
+                    return ValueListenableBuilder<PageContentType>(
+                      valueListenable: _currentPageTypeNotifier,
+                      builder: (context, pageType, _) {
+                        return Text(
+                          'صفحة $currentPage من $_totalPages • ${pageType == PageContentType.scannedRaster ? "ممسوح ضوئياً" : "نص رقمي"}',
+                          style: TextStyle(fontSize: 11, color: Colors.white.withOpacity(0.6)),
+                        );
+                      },
+                    );
+                  },
                 ),
             ],
           ),
           actions: [
-            _buildSyncIndicator(annotState),
+            _SyncIndicatorButton(onPressed: _manualSaveOrInspect),
+            IconButton(
+              icon: Icon(
+                _textSelectionEnabled
+                    ? Icons.text_fields_rounded
+                    : Icons.text_fields_outlined,
+                color: _textSelectionEnabled ? AppTheme.accentBlue : Colors.white70,
+              ),
+              tooltip: _textSelectionEnabled
+                  ? 'إيقاف تحديد النص (لتحسين التمرير والتكبير)'
+                  : 'تفعيل تحديد النص',
+              onPressed: () =>
+                  setState(() => _textSelectionEnabled = !_textSelectionEnabled),
+            ),
             if (_isDocumentLoaded)
               IconButton(
                 icon: Icon(
@@ -404,9 +394,12 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
                       color: AppTheme.paletteGray,
                       borderRadius: BorderRadius.circular(8),
                     ),
-                    child: Text(
-                      '$_currentPage / $_totalPages',
-                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+                    child: ValueListenableBuilder<int>(
+                      valueListenable: _currentPageNotifier,
+                      builder: (context, currentPage, _) => Text(
+                        '$currentPage / $_totalPages',
+                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+                      ),
                     ),
                   ),
                 ),
@@ -416,19 +409,22 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
         body: Stack(
           children: [
             (() {
-              Widget viewer = PdfViewer.file(
+              final viewer = PdfViewer.file(
                 widget.filePath,
-                key: ValueKey('pdf_${widget.filePath}_${annotState.pdfReloadTrigger}'),
+                key: ValueKey('pdf_${widget.filePath}_${pdfReloadTrigger}_$_textSelectionEnabled'),
                 controller: _pdfController,
-                initialPageNumber: annotState.pdfReloadTrigger > 0
-                    ? _currentPage
-                    : widget.initialPage,
+                initialPageNumber: _currentPage > 0 ? _currentPage : widget.initialPage,
                 params: PdfViewerParams(
-                  enableTextSelection: !annotState.isDrawingActive,
+                  enableTextSelection: _textSelectionEnabled,
+                  panEnabled: true,
+                  scaleEnabled: true,
+                  minScale: 0.5,
+                  maxScale: 8.0,
                   pageOverlaysBuilder: (context, pageRect, page) {
                     return [
                       Positioned.fill(
                         child: AnnotationOverlay(
+                          key: ValueKey('annot_overlay_${page.pageNumber}'),
                           pageNumber: page.pageNumber,
                           pageSizeOnScreen: pageRect.size,
                           originalPdfPageSize: Size(page.width, page.height),
@@ -437,6 +433,7 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
                     ];
                   },
                   onViewerReady: (document, controller) async {
+                    if (!mounted) return;
                     setState(() {
                       _document = document;
                       _totalPages = document.pages.length;
@@ -453,31 +450,50 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
                         page: document.pages[initialIdx],
                       );
                       if (mounted) {
-                        setState(() => _currentPageType = type);
+                        _currentPageTypeNotifier.value = type;
                       }
                     }
                   },
                   onPageChanged: _onPageChanged,
                 ),
               );
-              if (activeFilter != null) {
-                viewer = ColorFiltered(colorFilter: activeFilter, child: viewer);
-              }
               // ترك أحداث الإصبع (التمرير والتكبير والتصغير) تمر بحرية كاملة لـ PdfViewer،
               // بينما يتم عزل الكتابة بالقلم وحجب راحة اليد داخل طبقة AnnotationOverlay فقط.
-              return viewer;
-            })(),
-            FastScrollerThumb(
-              currentPage: _currentPage,
-              totalPages: _totalPages,
-              onJumpToPage: (page, {bool animate = true}) {
-                if (_pdfController.isReady && page >= 1 && page <= _totalPages) {
-                  _pdfController.goToPage(
-                    pageNumber: page,
-                    duration: animate ? const Duration(milliseconds: 200) : Duration.zero,
+              return ValueListenableBuilder<PageContentType>(
+                valueListenable: _currentPageTypeNotifier,
+                child: viewer,
+                builder: (context, pageType, child) {
+                  final activeFilter = DarkModeFilters.getFilterForPage(
+                    preset: darkModeState.preset,
+                    pageType: pageType,
                   );
-                }
-              },
+                  if (activeFilter != null) {
+                    return ColorFiltered(colorFilter: activeFilter, child: child);
+                  }
+                  return child!;
+                },
+              );
+            })(),
+            Positioned.fill(
+              child: ValueListenableBuilder<int>(
+                valueListenable: _currentPageNotifier,
+                builder: (context, currentPage, _) => Stack(
+                  children: [
+                    FastScrollerThumb(
+                      currentPage: currentPage,
+                      totalPages: _totalPages,
+                      onJumpToPage: (page, {bool animate = true}) {
+                        if (_pdfController.isReady && page >= 1 && page <= _totalPages) {
+                          _pdfController.goToPage(
+                            pageNumber: page,
+                            duration: animate ? const Duration(milliseconds: 200) : Duration.zero,
+                          );
+                        }
+                      },
+                    ),
+                  ],
+                ),
+              ),
             ),
             if (_showToolbar)
               Align(
@@ -494,5 +510,57 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
         ),
       ),
     );
+  }
+}
+
+class _SyncIndicatorButton extends ConsumerWidget {
+  final VoidCallback onPressed;
+
+  const _SyncIndicatorButton({required this.onPressed});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final (isSaving, pdfSyncStatus, pdfSyncError) = ref.watch(
+      annotationProvider.select(
+        (s) => (s.isSaving, s.pdfSyncStatus, s.pdfSyncError),
+      ),
+    );
+
+    if (isSaving || pdfSyncStatus == PdfSyncStatus.saving) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(horizontal: 8),
+        child: Center(
+          child: SizedBox(
+            width: 18,
+            height: 18,
+            child: CircularProgressIndicator(strokeWidth: 2, color: AppTheme.accentAmber),
+          ),
+        ),
+      );
+    }
+
+    switch (pdfSyncStatus) {
+      case PdfSyncStatus.savedToPdf:
+        return IconButton(
+          icon: const Icon(Icons.cloud_done_rounded, size: 20, color: Color(0xFF00E676)),
+          tooltip: 'تم الحفظ فعلياً داخل ملف الـ PDF',
+          onPressed: onPressed,
+        );
+      case PdfSyncStatus.draftOnly:
+        return IconButton(
+          icon: const Icon(Icons.sync_rounded, size: 20, color: AppTheme.accentAmber),
+          tooltip: 'محفوظ كمسودة — سيُحفظ في الـ PDF عند الخروج (اضغط للحفظ الآن)',
+          onPressed: onPressed,
+        );
+      case PdfSyncStatus.error:
+        return IconButton(
+          icon: const Icon(Icons.warning_amber_rounded, size: 21, color: Colors.redAccent),
+          tooltip: pdfSyncError ?? 'تعذر الحفظ في ملف الـ PDF الأصلي',
+          onPressed: onPressed,
+        );
+      case PdfSyncStatus.idle:
+      case PdfSyncStatus.saving:
+        return const SizedBox.shrink();
+    }
   }
 }

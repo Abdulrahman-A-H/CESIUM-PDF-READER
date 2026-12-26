@@ -111,4 +111,14 @@ class IntentHandler {
       return null;
     }
   }
+
+  /// وضع أو إزالة علامة التعديلات غير المتزامنة لنسخة العمل المؤقتة (SAF working copy)
+  static Future<void> setWorkingCopyDirty(String localPath, bool dirty) async {
+    try {
+      await _channel.invokeMethod<bool>('setWorkingCopyDirty', {
+        'localPath': localPath,
+        'dirty': dirty,
+      });
+    } catch (_) {}
+  }
 }

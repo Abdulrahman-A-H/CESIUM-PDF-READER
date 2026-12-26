@@ -52,6 +52,8 @@ class AnnotationState {
   final List<PdfAnnotation> annotations;
   final List<InkStroke> inkStrokes;
   final Set<String> embeddedInPdfIds;
+  final Set<String> pendingDeletedIds;
+  final Set<String> undecodableEmbeddedIds;
   final int pdfReloadTrigger;
   final Set<String> selectedAnnotationIds;
   final Set<String> selectedInkStrokeIds;
@@ -83,6 +85,8 @@ class AnnotationState {
     this.annotations = const [],
     this.inkStrokes = const [],
     this.embeddedInPdfIds = const {},
+    this.pendingDeletedIds = const {},
+    this.undecodableEmbeddedIds = const {},
     this.pdfReloadTrigger = 0,
     this.selectedAnnotationIds = const {},
     this.selectedInkStrokeIds = const {},
@@ -130,6 +134,8 @@ class AnnotationState {
     List<PdfAnnotation>? annotations,
     List<InkStroke>? inkStrokes,
     Set<String>? embeddedInPdfIds,
+    Set<String>? pendingDeletedIds,
+    Set<String>? undecodableEmbeddedIds,
     int? pdfReloadTrigger,
     Set<String>? selectedAnnotationIds,
     Set<String>? selectedInkStrokeIds,
@@ -162,6 +168,8 @@ class AnnotationState {
       annotations: annotations ?? this.annotations,
       inkStrokes: inkStrokes ?? this.inkStrokes,
       embeddedInPdfIds: embeddedInPdfIds ?? this.embeddedInPdfIds,
+      pendingDeletedIds: pendingDeletedIds ?? this.pendingDeletedIds,
+      undecodableEmbeddedIds: undecodableEmbeddedIds ?? this.undecodableEmbeddedIds,
       pdfReloadTrigger: pdfReloadTrigger ?? this.pdfReloadTrigger,
       selectedAnnotationIds: clearSelection
           ? const {}
@@ -215,7 +223,22 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     _redoStack.clear();
   }
 
-  /// تحميل تعديلات ملف معين وفحص التعديلات المضمنة فعلياً داخل الـ PDF
+  Set<String> _computePendingDeletedIds(
+    List<PdfAnnotation> annots,
+    List<InkStroke> strokes,
+  ) {
+    if (state.embeddedInPdfIds.isEmpty) return const {};
+    final activeIds = {
+      ...annots.map((a) => a.id),
+      ...strokes.map((s) => s.id),
+    };
+    return state.embeddedInPdfIds
+        .difference(activeIds)
+        .difference(state.undecodableEmbeddedIds);
+  }
+
+  /// تحميل تعديلات ملف معين بالاعتماد على الـ PDF كمصدر حقيقة وحيد،
+  /// ودمج أي مسودة محلية غير متزامنة فقط (إضافات أو حذوفات صريحة)
   Future<void> loadForFile(
     String filePath, {
     String? sourceUri,
@@ -233,6 +256,8 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       annotations: const [],
       inkStrokes: const [],
       embeddedInPdfIds: const {},
+      pendingDeletedIds: const {},
+      undecodableEmbeddedIds: const {},
       clearSelection: true,
       canUndo: false,
       canRedo: false,
@@ -246,34 +271,50 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       filePath,
       sourceUri: sourceUri,
     );
-    final embeddedFuture = PdfIncrementalSaver.findEmbeddedCesiumIds(filePath);
+    final embeddedFuture =
+        PdfIncrementalSaver.readEmbeddedCesiumAnnotations(filePath);
 
     final loaded = await loadedFuture;
-    final embeddedIds = await embeddedFuture;
+    final embedded = await embeddedFuture;
 
     if (!mounted || state.currentFilePath != filePath) return;
 
-    final allCurrentIds = {
-      ...loaded.annotations.map((a) => a.id),
-      ...loaded.inkStrokes.map((s) => s.id),
+    final decodedEmbeddedIds = {
+      ...embedded.annotations.map((a) => a.id),
+      ...embedded.inkStrokes.map((s) => s.id),
     };
-    final hasUnsyncedChanges =
-        allCurrentIds.any((id) => !embeddedIds.contains(id)) ||
-        embeddedIds.any((id) => !allCurrentIds.contains(id));
+    final undecodableIds = embedded.allIds.difference(decodedEmbeddedIds);
+    final draftDeleted =
+        loaded.deletedIds.intersection(embedded.allIds).difference(undecodableIds);
+
+    final mergedAnnotations = <PdfAnnotation>[
+      ...embedded.annotations.where((a) => !draftDeleted.contains(a.id)),
+      ...loaded.annotations.where((a) => !embedded.allIds.contains(a.id)),
+    ];
+    final mergedStrokes = <InkStroke>[
+      ...embedded.inkStrokes.where((s) => !draftDeleted.contains(s.id)),
+      ...loaded.inkStrokes.where((s) => !embedded.allIds.contains(s.id)),
+    ];
+
+    final hasUnsyncedAdditions =
+        mergedAnnotations.any((a) => !embedded.allIds.contains(a.id)) ||
+        mergedStrokes.any((s) => !embedded.allIds.contains(s.id));
+    final hasUnsyncedChanges = hasUnsyncedAdditions || draftDeleted.isNotEmpty;
 
     final PdfSyncStatus initialStatus;
-    if (allCurrentIds.isEmpty && embeddedIds.isEmpty) {
-      initialStatus = PdfSyncStatus.idle;
-    } else if (!hasUnsyncedChanges) {
-      initialStatus = PdfSyncStatus.savedToPdf;
+    if (!hasUnsyncedChanges) {
+      initialStatus =
+          embedded.allIds.isEmpty ? PdfSyncStatus.idle : PdfSyncStatus.savedToPdf;
     } else {
       initialStatus = PdfSyncStatus.draftOnly;
     }
 
     state = state.copyWith(
-      annotations: loaded.annotations,
-      inkStrokes: loaded.inkStrokes,
-      embeddedInPdfIds: embeddedIds,
+      annotations: mergedAnnotations,
+      inkStrokes: mergedStrokes,
+      embeddedInPdfIds: embedded.allIds,
+      pendingDeletedIds: draftDeleted,
+      undecodableEmbeddedIds: undecodableIds,
       isDirty: hasUnsyncedChanges,
       pdfSyncStatus: initialStatus,
       canUndo: false,
@@ -293,17 +334,24 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
 
   /// حفظ المسودة المحلية فقط في الخلفية بدون تعديل isSaving أو إعادة بناء طبقة الرسم
   Future<void> _saveLocalDraftOnly() async {
+    if (!mounted) return;
     final path = state.currentFilePath;
     if (path == null) return;
     final srcUri = state.sourceUri;
     final annotationsSnapshot = List<PdfAnnotation>.from(state.annotations);
     final strokesSnapshot = List<InkStroke>.from(state.inkStrokes);
+    final deletedSnapshot = Set<String>.from(state.pendingDeletedIds);
     await AnnotationStorageService.saveForFile(
       pdfPath: path,
       sourceUri: srcUri,
       annotations: annotationsSnapshot,
       inkStrokes: strokesSnapshot,
+      deletedIds: deletedSnapshot,
     );
+    if (!mounted || state.currentFilePath != path) return;
+    if (srcUri != null && srcUri.isNotEmpty && state.isDirty) {
+      await IntentHandler.setWorkingCopyDirty(path, true);
+    }
     if (!mounted || state.currentFilePath != path) return;
     if (state.isDirty && state.pdfSyncStatus == PdfSyncStatus.idle) {
       state = state.copyWith(
@@ -328,6 +376,9 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
   }
 
   Future<PdfSaveResult> _performFlush({required bool syncToPdf}) async {
+    if (!mounted) {
+      return PdfSaveResult.ok(modifiedFile: false);
+    }
     final path = state.currentFilePath;
     final srcUri = state.sourceUri;
     if (path == null) {
@@ -336,34 +387,39 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
 
     final annotationsSnapshot = List<PdfAnnotation>.from(state.annotations);
     final strokesSnapshot = List<InkStroke>.from(state.inkStrokes);
+    final deletedSnapshot = Set<String>.from(state.pendingDeletedIds);
+    final embeddedSnapshot = Set<String>.from(state.embeddedInPdfIds);
     final activeIds = {
       ...annotationsSnapshot.map((a) => a.id),
       ...strokesSnapshot.map((s) => s.id),
     };
-    final needsSync = state.isDirty ||
-        activeIds.any((id) => !state.embeddedInPdfIds.contains(id)) ||
-        state.embeddedInPdfIds.any((id) => !activeIds.contains(id));
+    final hasNewItems = activeIds.any((id) => !embeddedSnapshot.contains(id));
+    final needsSync = state.isDirty || hasNewItems || deletedSnapshot.isNotEmpty;
 
     if (!needsSync && (!syncToPdf || state.pdfSyncStatus == PdfSyncStatus.savedToPdf)) {
       return PdfSaveResult.ok(modifiedFile: false);
     }
 
-    if (mounted) {
-      state = state.copyWith(
-        isSaving: true,
-        pdfSyncStatus: PdfSyncStatus.saving,
-        clearPdfSyncError: true,
-      );
-    }
+    final isReadOnlySnapshot = state.isReadOnly;
+
+    state = state.copyWith(
+      isSaving: true,
+      pdfSyncStatus: PdfSyncStatus.saving,
+      clearPdfSyncError: true,
+    );
 
     await AnnotationStorageService.saveForFile(
       pdfPath: path,
       sourceUri: srcUri,
       annotations: annotationsSnapshot,
       inkStrokes: strokesSnapshot,
+      deletedIds: deletedSnapshot,
     );
 
     if (!syncToPdf) {
+      if (srcUri != null && srcUri.isNotEmpty && needsSync) {
+        await IntentHandler.setWorkingCopyDirty(path, true);
+      }
       if (mounted && state.currentFilePath == path) {
         state = state.copyWith(
           isSaving: false,
@@ -373,7 +429,10 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       return PdfSaveResult.ok(modifiedFile: false);
     }
 
-    if (state.isReadOnly) {
+    if (isReadOnlySnapshot) {
+      if (srcUri != null && srcUri.isNotEmpty) {
+        await IntentHandler.setWorkingCopyDirty(path, true);
+      }
       const msg = 'الملف مفتوح بصلاحية القراءة فقط ولا يسمح بالكتابة في مكانه.';
       if (mounted && state.currentFilePath == path) {
         state = state.copyWith(
@@ -390,9 +449,13 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       filePath: path,
       newAnnotations: annotationsSnapshot,
       newInkStrokes: strokesSnapshot,
+      deletedIds: deletedSnapshot,
     );
 
     if (!pdfResult.success) {
+      if (srcUri != null && srcUri.isNotEmpty) {
+        await IntentHandler.setWorkingCopyDirty(path, true);
+      }
       if (mounted && state.currentFilePath == path) {
         state = state.copyWith(
           isSaving: false,
@@ -410,6 +473,7 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
         sourceUri: srcUri,
       );
       if (!uriSync.success) {
+        await IntentHandler.setWorkingCopyDirty(path, true);
         final err = uriSync.error ?? 'تعذر مزامنة التعديلات مع الملف الأصلي';
         if (mounted && state.currentFilePath == path) {
           state = state.copyWith(
@@ -423,19 +487,40 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       }
     }
 
+    final updatedEmbedded = embeddedSnapshot
+        .union(activeIds)
+        .difference(deletedSnapshot);
+
     if (!mounted || state.currentFilePath != path) {
+      if (srcUri != null && srcUri.isNotEmpty) {
+        await IntentHandler.setWorkingCopyDirty(path, false);
+      }
       return pdfResult;
     }
-
-    final removedEmbedded = state.embeddedInPdfIds.any((id) => !activeIds.contains(id));
-    final updatedEmbedded = state.embeddedInPdfIds.where(activeIds.contains).toSet();
 
     final currentIdsNow = {
       ...state.annotations.map((a) => a.id),
       ...state.inkStrokes.map((s) => s.id),
     };
-    final stillDirty = currentIdsNow.length != activeIds.length ||
-        !currentIdsNow.containsAll(activeIds);
+    final newPendingDeletes = updatedEmbedded
+        .difference(currentIdsNow)
+        .difference(state.undecodableEmbeddedIds);
+    final stillDirty =
+        currentIdsNow.any((id) => !updatedEmbedded.contains(id)) ||
+        newPendingDeletes.isNotEmpty;
+
+    if (!stillDirty) {
+      if (srcUri != null && srcUri.isNotEmpty) {
+        await IntentHandler.setWorkingCopyDirty(path, false);
+      }
+      await AnnotationStorageService.clearDraftForFile(path, sourceUri: srcUri);
+    } else if (srcUri != null && srcUri.isNotEmpty) {
+      await IntentHandler.setWorkingCopyDirty(path, true);
+    }
+
+    if (!mounted || state.currentFilePath != path) {
+      return pdfResult;
+    }
 
     state = state.copyWith(
       isSaving: false,
@@ -444,7 +529,10 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       clearPdfSyncError: true,
       lastSavedAt: DateTime.now(),
       embeddedInPdfIds: updatedEmbedded,
-      pdfReloadTrigger: removedEmbedded ? state.pdfReloadTrigger + 1 : state.pdfReloadTrigger,
+      pendingDeletedIds: newPendingDeletes,
+      pdfReloadTrigger: deletedSnapshot.isNotEmpty
+          ? state.pdfReloadTrigger + 1
+          : state.pdfReloadTrigger,
     );
 
     return pdfResult;
@@ -454,17 +542,23 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     final path = state.currentFilePath;
     if (path == null) return null;
 
+    final annotationsSnapshot = List<PdfAnnotation>.from(state.annotations);
+    final strokesSnapshot = List<InkStroke>.from(state.inkStrokes);
+    final deletedSnapshot = Set<String>.from(state.pendingDeletedIds);
+
     await AnnotationStorageService.saveForFile(
       pdfPath: path,
       sourceUri: state.sourceUri,
-      annotations: state.annotations,
-      inkStrokes: state.inkStrokes,
+      annotations: annotationsSnapshot,
+      inkStrokes: strokesSnapshot,
+      deletedIds: deletedSnapshot,
     );
 
     final pdfResult = await PdfIncrementalSaver.saveIncrementalAnnotations(
       filePath: path,
-      newAnnotations: state.annotations,
-      newInkStrokes: state.inkStrokes,
+      newAnnotations: annotationsSnapshot,
+      newInkStrokes: strokesSnapshot,
+      deletedIds: deletedSnapshot,
     );
     if (!pdfResult.success) return null;
 
@@ -613,6 +707,8 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       _pushHistorySnapshot();
       state = state.copyWith(
         inkStrokes: remainingStrokes,
+        pendingDeletedIds:
+            _computePendingDeletedIds(state.annotations, remainingStrokes),
         isDirty: true,
         canUndo: true,
         canRedo: false,
@@ -687,6 +783,7 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     state = state.copyWith(
       annotations: updatedAnnots,
       inkStrokes: updatedStrokes,
+      pendingDeletedIds: _computePendingDeletedIds(updatedAnnots, updatedStrokes),
       selectedAnnotationIds: newSelectedAnnots,
       selectedInkStrokeIds: newSelectedStrokes,
       isDirty: true,
@@ -711,6 +808,7 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     state = state.copyWith(
       annotations: updatedAnnots,
       inkStrokes: updatedStrokes,
+      pendingDeletedIds: _computePendingDeletedIds(updatedAnnots, updatedStrokes),
       clearSelection: true,
       isDirty: true,
       canUndo: true,
@@ -754,6 +852,7 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     state = state.copyWith(
       annotations: updatedAnnots,
       inkStrokes: updatedStrokes,
+      pendingDeletedIds: _computePendingDeletedIds(updatedAnnots, updatedStrokes),
       selectedAnnotationIds: newSelectedAnnots,
       selectedInkStrokeIds: newSelectedStrokes,
       isDirty: true,
@@ -835,6 +934,8 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     state = state.copyWith(
       annotations: prev.annotations,
       inkStrokes: prev.inkStrokes,
+      pendingDeletedIds:
+          _computePendingDeletedIds(prev.annotations, prev.inkStrokes),
       clearSelection: true,
       isDirty: true,
       canUndo: _undoStack.isNotEmpty,
@@ -857,6 +958,8 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     state = state.copyWith(
       annotations: next.annotations,
       inkStrokes: next.inkStrokes,
+      pendingDeletedIds:
+          _computePendingDeletedIds(next.annotations, next.inkStrokes),
       clearSelection: true,
       isDirty: true,
       canUndo: _undoStack.isNotEmpty,
@@ -873,6 +976,8 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     state = state.copyWith(
       annotations: filteredAnnots,
       inkStrokes: filteredStrokes,
+      pendingDeletedIds:
+          _computePendingDeletedIds(filteredAnnots, filteredStrokes),
       clearSelection: true,
       isDirty: true,
       canUndo: true,

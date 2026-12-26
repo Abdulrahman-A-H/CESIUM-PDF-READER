@@ -59,6 +59,8 @@ class _ParsedPdfDocument {
   final bool lastSectionIsXRefStream;
   final int size;
   final int rootObjNum;
+  final int? infoObjNum;
+  final String? idArrayRaw;
   final bool isEncrypted;
   final Map<int, _XRefEntry> xref;
   final Map<int, Map<int, String>> objStmCache = {};
@@ -70,6 +72,8 @@ class _ParsedPdfDocument {
     required this.lastSectionIsXRefStream,
     required this.size,
     required this.rootObjNum,
+    this.infoObjNum,
+    this.idArrayRaw,
     required this.isEncrypted,
     required this.xref,
   });
@@ -84,39 +88,239 @@ class _ParsedPdfDocument {
 /// 5. مزامنة الحذف والممحاة بإزالة المراجع المحذوفة من `/Annots`
 class PdfIncrementalSaver {
   static final RegExp _cesiumNmRegex = RegExp(r'/NM\s*\(cesium_([^)]+)\)');
+  static final RegExp _cesiumMetaRegex = RegExp(r'/CesiumMeta\s*\(([A-Za-z0-9_-]+)\)');
+  static final RegExp _pdfNumRegex = RegExp(r'-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?');
+
+  /// استخراج كافة تعليقات وضربات قلم CAESIUM المضمنة فعلياً داخل `/Annots` النشطة في ملف الـ PDF (في Isolate خلفي)
+  static Future<({
+    List<PdfAnnotation> annotations,
+    List<InkStroke> inkStrokes,
+    Set<String> allIds,
+  })> readEmbeddedCesiumAnnotations(String filePath) {
+    return Isolate.run(() => _readEmbeddedCesiumAnnotationsSync(filePath));
+  }
 
   /// استخراج معرفات تعليقات CAESIUM المضمنة فعلياً داخل `/Annots` النشطة في ملف الـ PDF (في Isolate خلفي)
   static Future<Set<String>> findEmbeddedCesiumIds(String filePath) {
-    return Isolate.run(() => _findEmbeddedCesiumIdsSync(filePath));
+    return readEmbeddedCesiumAnnotations(filePath).then((r) => r.allIds);
   }
 
-  static Set<String> _findEmbeddedCesiumIdsSync(String filePath) {
+  static ({
+    List<PdfAnnotation> annotations,
+    List<InkStroke> inkStrokes,
+    Set<String> allIds,
+  }) _readEmbeddedCesiumAnnotationsSync(String filePath) {
+    final annotations = <PdfAnnotation>[];
+    final inkStrokes = <InkStroke>[];
+    final allIds = <String>{};
+
     final file = File(filePath);
-    if (!file.existsSync()) return {};
+    if (!file.existsSync()) {
+      return (annotations: annotations, inkStrokes: inkStrokes, allIds: allIds);
+    }
+
     try {
       final bytes = file.readAsBytesSync();
       final doc = _parsePdf(bytes);
-      if (doc == null || doc.isEncrypted) return {};
+      if (doc == null || doc.isEncrypted) {
+        return (annotations: annotations, inkStrokes: inkStrokes, allIds: allIds);
+      }
 
       final pageObjNums = _resolvePageObjectNumbers(doc, doc.rootObjNum);
-      final ids = <String>{};
-      for (final pageObjNum in pageObjNums) {
-        final pageBody = _readObjectBody(doc, pageObjNum);
+      for (int pageIndex = 0; pageIndex < pageObjNums.length; pageIndex++) {
+        final pageNumber = pageIndex + 1;
+        final pageBody = _readObjectBody(doc, pageObjNums[pageIndex]);
         if (pageBody == null) continue;
+
         final refs = _readPageAnnotRefs(doc, pageBody);
         for (final ref in refs) {
           final annotBody = _readObjectBody(doc, ref.objNum);
           if (annotBody == null) continue;
+
           final nmMatch = _cesiumNmRegex.firstMatch(annotBody);
-          if (nmMatch != null) {
-            ids.add(nmMatch.group(1)!);
+          if (nmMatch == null) continue;
+
+          final id = nmMatch.group(1)!;
+          // نسجّل المعرف دائماً حتى لو كان جسم التعليق معطوباً لمنع حذفه بالخطأ مستقبلاً
+          allIds.add(id);
+
+          try {
+            bool parsedFromMeta = false;
+            final metaMatch = _cesiumMetaRegex.firstMatch(annotBody);
+            if (metaMatch != null) {
+              var encoded = metaMatch.group(1)!;
+              final padLen = (4 - (encoded.length % 4)) % 4;
+              if (padLen > 0) {
+                encoded = '$encoded${'=' * padLen}';
+              }
+              final decoded = jsonDecode(utf8.decode(base64Url.decode(encoded)));
+              if (decoded is Map<String, dynamic>) {
+                final kind = decoded['k'] as String?;
+                if (kind == 'sq') {
+                  final rect = _readPdfRect(doc, annotBody);
+                  if (rect != null) {
+                    final typeName = decoded['type'] as String?;
+                    final type = AnnotationType.values.firstWhere(
+                      (e) => e.name == typeName,
+                      orElse: () => AnnotationType.highlightRect,
+                    );
+                    final bmName = decoded['bm'] as String?;
+                    final blendMode = AnnotationBlendMode.values.firstWhere(
+                      (e) => e.name == bmName,
+                      orElse: () => AnnotationBlendMode.multiply,
+                    );
+                    final isFilled = decoded['f'] is bool ? decoded['f'] as bool : true;
+                    final strokeWidth = (decoded['sw'] as num?)?.toDouble() ?? 2.0;
+                    final colorVal = (decoded['c'] as num?)?.toInt() ?? 0xFFFFFF00;
+                    final opacity =
+                        ((decoded['o'] as num?)?.toDouble() ?? 0.5).clamp(0.0, 1.0).toDouble();
+                    final createdAtMs = (decoded['t'] as num?)?.toInt() ?? 0;
+
+                    annotations.add(
+                      PdfAnnotation(
+                        id: id,
+                        pageNumber: pageNumber,
+                        type: type,
+                        pdfRect: rect,
+                        color: Color(colorVal),
+                        opacity: opacity,
+                        blendMode: blendMode,
+                        isFilled: isFilled,
+                        strokeWidth: strokeWidth,
+                        createdAt: DateTime.fromMillisecondsSinceEpoch(createdAtMs),
+                      ),
+                    );
+                  }
+                  parsedFromMeta = true;
+                } else if (kind == 'ink') {
+                  final rawPoints = _readInkListPoints(doc, annotBody);
+                  if (rawPoints.isNotEmpty) {
+                    final brName = decoded['br'] as String?;
+                    final brushType = BrushType.values.firstWhere(
+                      (e) => e.name == brName,
+                      orElse: () => BrushType.fountainPen,
+                    );
+                    final colorVal = (decoded['c'] as num?)?.toInt() ?? 0xFF000000;
+                    final opacity = ((decoded['o'] as num?)?.toDouble() ?? brushType.defaultOpacity)
+                        .clamp(0.0, 1.0)
+                        .toDouble();
+                    final strokeWidth = (decoded['sw'] as num?)?.toDouble() ?? brushType.baseSize;
+                    final bmIdx = (decoded['bm'] as num?)?.toInt();
+                    final blendMode = (bmIdx != null && bmIdx >= 0 && bmIdx < BlendMode.values.length)
+                        ? BlendMode.values[bmIdx]
+                        : brushType.blendMode;
+
+                    final prRaw = decoded['pr'];
+                    final List<dynamic>? prList =
+                        (prRaw is List && prRaw.length == rawPoints.length) ? prRaw : null;
+                    final points = <InkPoint>[];
+                    for (int i = 0; i < rawPoints.length; i++) {
+                      final pVal = prList != null
+                          ? ((prList[i] as num).toDouble() / 100.0).clamp(0.0, 1.0).toDouble()
+                          : 0.5;
+                      points.add(
+                        InkPoint(
+                          x: rawPoints[i].x,
+                          y: rawPoints[i].y,
+                          pressure: pVal,
+                          tilt: 0.0,
+                          timestamp: 0,
+                        ),
+                      );
+                    }
+
+                    inkStrokes.add(
+                      InkStroke(
+                        id: id,
+                        pageNumber: pageNumber,
+                        brushType: brushType,
+                        points: points,
+                        color: Color(colorVal),
+                        strokeWidth: strokeWidth,
+                        opacity: opacity,
+                        blendMode: blendMode,
+                        boundingBox: _computeInkBoundingBox(points, strokeWidth),
+                      ),
+                    );
+                  }
+                  parsedFromMeta = true;
+                }
+              }
+            }
+
+            if (parsedFromMeta) continue;
+
+            // قراءة احتياطية للملفات المحفوظة بإصدارات قديمة بدون /CesiumMeta
+            if (RegExp(r'/Subtype\s*/Square\b').hasMatch(annotBody)) {
+              final rect = _readPdfRect(doc, annotBody);
+              if (rect == null) continue;
+              final color = _readPdfColor(annotBody, 'C') ?? const Color(0xFFFFFF00);
+              final isFilled = _extractTopLevelKeySpan(annotBody, 'IC') != null;
+              final opacity = (_readPdfDouble(annotBody, 'CA') ?? 0.5).clamp(0.0, 1.0).toDouble();
+              final strokeWidth = _readBorderWidth(annotBody) ?? 2.0;
+              final bmName = _readAppearanceBlendModeName(doc, annotBody);
+              final blendMode = _annotationBlendModeFromPdfName(bmName);
+
+              annotations.add(
+                PdfAnnotation(
+                  id: id,
+                  pageNumber: pageNumber,
+                  type: AnnotationType.highlightRect,
+                  pdfRect: rect,
+                  color: color,
+                  opacity: opacity,
+                  blendMode: blendMode,
+                  isFilled: isFilled,
+                  strokeWidth: strokeWidth,
+                  createdAt: DateTime.fromMillisecondsSinceEpoch(0),
+                ),
+              );
+            } else if (RegExp(r'/Subtype\s*/Ink\b').hasMatch(annotBody)) {
+              final rawPoints = _readInkListPoints(doc, annotBody);
+              if (rawPoints.isEmpty) continue;
+              final color = _readPdfColor(annotBody, 'C') ?? const Color(0xFF000000);
+              final opacity = (_readPdfDouble(annotBody, 'CA') ?? 1.0).clamp(0.0, 1.0).toDouble();
+              final strokeWidth = _readBorderWidth(annotBody) ?? 2.0;
+              final bmName = _readAppearanceBlendModeName(doc, annotBody);
+              final isMultiply = bmName == 'Multiply';
+              final brushType = isMultiply ? BrushType.chiselHighlighter : BrushType.ballpoint;
+              final blendMode = isMultiply ? BlendMode.multiply : BlendMode.srcOver;
+
+              final points = rawPoints
+                  .map(
+                    (pt) => InkPoint(
+                      x: pt.x,
+                      y: pt.y,
+                      pressure: 0.5,
+                      tilt: 0.0,
+                      timestamp: 0,
+                    ),
+                  )
+                  .toList();
+
+              inkStrokes.add(
+                InkStroke(
+                  id: id,
+                  pageNumber: pageNumber,
+                  brushType: brushType,
+                  points: points,
+                  color: color,
+                  strokeWidth: strokeWidth,
+                  opacity: opacity,
+                  blendMode: blendMode,
+                  boundingBox: _computeInkBoundingBox(points, strokeWidth),
+                ),
+              );
+            }
+          } catch (e) {
+            debugPrint('PdfIncrementalSaver parse annot ($id) error: $e');
           }
         }
       }
-      return ids;
+      return (annotations: annotations, inkStrokes: inkStrokes, allIds: allIds);
     } catch (e) {
-      debugPrint('PdfIncrementalSaver.findEmbeddedCesiumIds error: $e');
-      return {};
+      debugPrint('PdfIncrementalSaver.readEmbeddedCesiumAnnotations error: $e');
+      return (annotations: annotations, inkStrokes: inkStrokes, allIds: allIds);
     }
   }
 
@@ -125,14 +329,17 @@ class PdfIncrementalSaver {
     required String filePath,
     required List<PdfAnnotation> newAnnotations,
     List<InkStroke> newInkStrokes = const [],
+    Set<String> deletedIds = const {},
   }) {
     final annotsCopy = List<PdfAnnotation>.from(newAnnotations, growable: false);
     final strokesCopy = List<InkStroke>.from(newInkStrokes, growable: false);
+    final deletedCopy = Set<String>.from(deletedIds);
     return Isolate.run(
       () => _saveIncrementalAnnotationsSync(
         filePath: filePath,
         newAnnotations: annotsCopy,
         newInkStrokes: strokesCopy,
+        deletedIds: deletedCopy,
       ),
     );
   }
@@ -141,6 +348,7 @@ class PdfIncrementalSaver {
     required String filePath,
     required List<PdfAnnotation> newAnnotations,
     required List<InkStroke> newInkStrokes,
+    required Set<String> deletedIds,
   }) {
     final file = File(filePath);
     if (!file.existsSync()) {
@@ -188,6 +396,7 @@ class PdfIncrementalSaver {
       pageObjNums: pageObjNums,
       annotations: newAnnotations,
       inkStrokes: newInkStrokes,
+      deletedIds: deletedIds,
     );
 
     if (updateBytes == null) {
@@ -234,6 +443,8 @@ class PdfIncrementalSaver {
     final Set<int> visitedOffsets = {};
     int? size;
     int? rootObjNum;
+    int? infoObjNum;
+    String? idArrayRaw;
     bool isEncrypted = false;
     bool? lastSectionIsXRefStream;
 
@@ -253,6 +464,8 @@ class PdfIncrementalSaver {
         }
         size ??= parsed.size;
         rootObjNum ??= parsed.rootObjNum;
+        infoObjNum ??= parsed.infoObjNum;
+        idArrayRaw ??= parsed.idArrayRaw;
         if (parsed.isEncrypted) isEncrypted = true;
 
         // دعم ملفات Hybrid-Reference التي تحتوي /XRefStm داخل الـ trailer
@@ -280,6 +493,8 @@ class PdfIncrementalSaver {
         }
         size ??= parsed.size;
         rootObjNum ??= parsed.rootObjNum;
+        infoObjNum ??= parsed.infoObjNum;
+        idArrayRaw ??= parsed.idArrayRaw;
         if (parsed.isEncrypted) isEncrypted = true;
 
         currentOffset = parsed.prevOffset;
@@ -297,20 +512,28 @@ class PdfIncrementalSaver {
       lastSectionIsXRefStream: lastSectionIsXRefStream,
       size: size,
       rootObjNum: rootObjNum,
+      infoObjNum: infoObjNum,
+      idArrayRaw: idArrayRaw,
       isEncrypted: isEncrypted,
       xref: xref,
     );
   }
 
   static int _findLastStartXref(String text) {
-    // البحث في آخر 2048 بايت أولاً لتفادي مسح ملفات ضخمة بالكامل عند الإمكان
-    final searchStart = math.max(0, text.length - 4096);
-    var idx = text.lastIndexOf('startxref');
-    if (idx == -1 && searchStart > 0) {
+    // البحث في آخر 65536 بايت أولاً لتفادي مسح ملفات ضخمة بالكامل عند الإمكان
+    final searchStart = math.max(0, text.length - 65536);
+    final tail = searchStart > 0 ? text.substring(searchStart) : text;
+    final tailIdx = tail.lastIndexOf('startxref');
+    final int idx;
+    if (tailIdx != -1) {
+      idx = searchStart + tailIdx;
+    } else if (searchStart > 0) {
       idx = text.lastIndexOf('startxref');
+    } else {
+      idx = -1;
     }
     if (idx == -1) return 0;
-    final sub = text.substring(idx + 9).trimLeft();
+    final sub = text.substring(idx + 9, math.min(text.length, idx + 128)).trimLeft();
     final match = RegExp(r'^\d+').firstMatch(sub);
     return match != null ? (int.tryParse(match.group(0)!) ?? 0) : 0;
   }
@@ -319,6 +542,8 @@ class PdfIncrementalSaver {
     Map<int, _XRefEntry> entries,
     int? size,
     int? rootObjNum,
+    int? infoObjNum,
+    String? idArrayRaw,
     int? prevOffset,
     int? xrefStmOffset,
     bool isEncrypted,
@@ -364,6 +589,11 @@ class PdfIncrementalSaver {
     final dict = dictSpan.content;
     final sizeMatch = RegExp(r'/Size\s+(\d+)').firstMatch(dict);
     final rootMatch = RegExp(r'/Root\s+(\d+)\s+\d+\s+R').firstMatch(dict);
+    final infoMatch = RegExp(r'/Info\s+(\d+)\s+\d+\s+R').firstMatch(dict);
+    final idSpan = _extractTopLevelKeySpan(dict, 'ID');
+    final idArrayRaw = (idSpan != null && idSpan.value.trimLeft().startsWith('['))
+        ? idSpan.value.trim()
+        : null;
     final prevMatch = RegExp(r'/Prev\s+(\d+)').firstMatch(dict);
     final xrefStmMatch = RegExp(r'/XRefStm\s+(\d+)').firstMatch(dict);
     final isEncrypted = RegExp(r'/Encrypt\b').hasMatch(dict);
@@ -372,6 +602,8 @@ class PdfIncrementalSaver {
       entries: entries,
       size: sizeMatch != null ? int.parse(sizeMatch.group(1)!) : null,
       rootObjNum: rootMatch != null ? int.parse(rootMatch.group(1)!) : null,
+      infoObjNum: infoMatch != null ? int.parse(infoMatch.group(1)!) : null,
+      idArrayRaw: idArrayRaw,
       prevOffset: prevMatch != null ? int.parse(prevMatch.group(1)!) : null,
       xrefStmOffset: xrefStmMatch != null ? int.parse(xrefStmMatch.group(1)!) : null,
       isEncrypted: isEncrypted,
@@ -382,6 +614,8 @@ class PdfIncrementalSaver {
     Map<int, _XRefEntry> entries,
     int? size,
     int? rootObjNum,
+    int? infoObjNum,
+    String? idArrayRaw,
     int? prevOffset,
     bool isEncrypted,
   })? _parseXRefStreamSection(Uint8List bytes, String text, int objStart) {
@@ -400,6 +634,11 @@ class PdfIncrementalSaver {
 
     final sizeMatch = RegExp(r'/Size\s+(\d+)').firstMatch(dict);
     final rootMatch = RegExp(r'/Root\s+(\d+)\s+\d+\s+R').firstMatch(dict);
+    final infoMatch = RegExp(r'/Info\s+(\d+)\s+\d+\s+R').firstMatch(dict);
+    final idSpan = _extractTopLevelKeySpan(dict, 'ID');
+    final idArrayRaw = (idSpan != null && idSpan.value.trimLeft().startsWith('['))
+        ? idSpan.value.trim()
+        : null;
     final prevMatch = RegExp(r'/Prev\s+(\d+)').firstMatch(dict);
     final wMatch = RegExp(r'/W\s*\[\s*([^\]]+)\]').firstMatch(dict);
     if (sizeMatch == null || wMatch == null) return null;
@@ -438,6 +677,8 @@ class PdfIncrementalSaver {
       entries: entries,
       size: size,
       rootObjNum: rootMatch != null ? int.parse(rootMatch.group(1)!) : null,
+      infoObjNum: infoMatch != null ? int.parse(infoMatch.group(1)!) : null,
+      idArrayRaw: idArrayRaw,
       prevOffset: prevMatch != null ? int.parse(prevMatch.group(1)!) : null,
       isEncrypted: RegExp(r'/Encrypt\b').hasMatch(dict),
     );
@@ -734,10 +975,8 @@ class PdfIncrementalSaver {
     required List<int> pageObjNums,
     required List<PdfAnnotation> annotations,
     required List<InkStroke> inkStrokes,
+    required Set<String> deletedIds,
   }) {
-    final activeAnnotMap = {for (final a in annotations) a.id: a};
-    final activeInkMap = {for (final s in inkStrokes) s.id: s};
-
     final Map<int, List<PdfAnnotation>> annotsByPage = {};
     for (final a in annotations) {
       if (a.pageNumber >= 1 && a.pageNumber <= pageObjNums.length) {
@@ -778,12 +1017,13 @@ class PdfIncrementalSaver {
         final nmMatch = annotBody != null ? _cesiumNmRegex.firstMatch(annotBody) : null;
         if (nmMatch != null) {
           final cesiumId = nmMatch.group(1)!;
-          if (activeAnnotMap.containsKey(cesiumId) || activeInkMap.containsKey(cesiumId)) {
+          if (deletedIds.contains(cesiumId)) {
+            // عنصر محذوف صراحةً بالممحاة أو التراجع: تتم إزالته من مصفوفة /Annots
+            pageModified = true;
+          } else {
+            // نحتفظ دائماً بالتعليقات المضمنة مسبقاً ولا نحذفها لمجرد غيابها عن قائمة الإضافات الجديدة
             finalRefs.add('${ref.objNum} ${ref.gen} R');
             alreadyEmbeddedIds.add(cesiumId);
-          } else {
-            // عنصر محذوف بالممحاة أو التراجع: تتم إزالته من مصفوفة /Annots
-            pageModified = true;
           }
         } else {
           finalRefs.add('${ref.objNum} ${ref.gen} R');
@@ -792,7 +1032,7 @@ class PdfIncrementalSaver {
 
       // إضافة الأشكال والمستطيلات الجديدة مع Appearance Stream قياسي
       for (final annot in annotsByPage[pageNumber] ?? const <PdfAnnotation>[]) {
-        if (alreadyEmbeddedIds.contains(annot.id)) continue;
+        if (alreadyEmbeddedIds.contains(annot.id) || deletedIds.contains(annot.id)) continue;
         pageModified = true;
 
         final apObjNum = nextObjNum++;
@@ -852,6 +1092,16 @@ endobj
         final rectStr =
             '${llx.toStringAsFixed(2)} ${lly.toStringAsFixed(2)} ${urx.toStringAsFixed(2)} ${ury.toStringAsFixed(2)}';
         final borderW = annot.isFilled ? '0' : annot.strokeWidth.toStringAsFixed(1);
+        final metaEncoded = _encodeCesiumMeta({
+          'k': 'sq',
+          'type': annot.type.name,
+          'bm': annot.blendMode.name,
+          'f': annot.isFilled,
+          'sw': annot.strokeWidth,
+          'c': annot.color.value,
+          'o': annot.opacity,
+          't': annot.createdAt.millisecondsSinceEpoch,
+        });
 
         updatedEntries[annotObjNum] = doc.bytes.length + builder.length;
         writeAscii('''$annotObjNum 0 obj
@@ -859,6 +1109,7 @@ endobj
   /Type /Annot
   /Subtype /Square
   /NM (cesium_${annot.id})
+  /CesiumMeta ($metaEncoded)
   /P $pageObjNum 0 R
   /Rect [$rectStr]
   /C [$r $g $b]
@@ -876,7 +1127,7 @@ endobj
 
       // إضافة ضربات القلم الحر الجديدة مع Appearance Stream مضلع مطابق لحساسية الضغط
       for (final stroke in strokesByPage[pageNumber] ?? const <InkStroke>[]) {
-        if (alreadyEmbeddedIds.contains(stroke.id)) continue;
+        if (alreadyEmbeddedIds.contains(stroke.id) || deletedIds.contains(stroke.id)) continue;
         if (stroke.points.isEmpty) continue;
         pageModified = true;
 
@@ -947,6 +1198,21 @@ endobj
         final inkPointsStr = stroke.points
             .map((p) => '${p.x.toStringAsFixed(2)} ${p.y.toStringAsFixed(2)}')
             .join(' ');
+        final hasCustomPressure = stroke.points.any((p) => (p.pressure - 0.5).abs() > 0.01);
+        final inkMeta = <String, dynamic>{
+          'k': 'ink',
+          'br': stroke.brushType.name,
+          'c': stroke.color.value,
+          'o': stroke.opacity,
+          'sw': stroke.strokeWidth,
+          'bm': stroke.blendMode.index,
+        };
+        if (hasCustomPressure) {
+          inkMeta['pr'] = stroke.points
+              .map((p) => (p.pressure * 100.0).round().clamp(0, 100).toInt())
+              .toList();
+        }
+        final metaEncoded = _encodeCesiumMeta(inkMeta);
 
         updatedEntries[annotObjNum] = doc.bytes.length + builder.length;
         writeAscii('''$annotObjNum 0 obj
@@ -954,6 +1220,7 @@ endobj
   /Type /Annot
   /Subtype /Ink
   /NM (cesium_${stroke.id})
+  /CesiumMeta ($metaEncoded)
   /P $pageObjNum 0 R
   /Rect [$rectStr]
   /InkList [ [ $inkPointsStr ] ]
@@ -970,9 +1237,9 @@ endobj
       }
 
       if (pageModified) {
-        anyPageModified = true;
         final updatedPageBody = _replacePageAnnots(pageBody, finalRefs);
         if (updatedPageBody == null) continue;
+        anyPageModified = true;
 
         updatedEntries[pageObjNum] = doc.bytes.length + builder.length;
         writeAscii('$pageObjNum 0 obj\n$updatedPageBody\nendobj\n');
@@ -984,6 +1251,8 @@ endobj
     }
 
     final xrefStart = doc.bytes.length + builder.length;
+    final infoLine = doc.infoObjNum != null ? '  /Info ${doc.infoObjNum} 0 R\n' : '';
+    final idLine = doc.idArrayRaw != null ? '  /ID ${doc.idArrayRaw}\n' : '';
 
     if (doc.lastSectionIsXRefStream) {
       // كتابة /Type /XRef Stream متوافق مع PDF 1.5+
@@ -1024,7 +1293,7 @@ endobj
   /Type /XRef
   /Size $nextObjNum
   /Root ${doc.rootObjNum} 0 R
-  /Prev ${doc.lastStartXref}
+$infoLine$idLine  /Prev ${doc.lastStartXref}
   /W [1 8 2]
   /Index [$indexStr]
   /Filter /FlateDecode
@@ -1063,7 +1332,7 @@ $xrefStart
 <<
   /Size $nextObjNum
   /Root ${doc.rootObjNum} 0 R
-  /Prev ${doc.lastStartXref}
+$infoLine$idLine  /Prev ${doc.lastStartXref}
 >>
 startxref
 $xrefStart
@@ -1212,6 +1481,159 @@ $xrefStart
     final insertPos = pageBody.lastIndexOf('>>');
     if (insertPos == -1) return null;
     return '${pageBody.substring(0, insertPos)}  $newAnnotsEntry\n${pageBody.substring(insertPos)}';
+  }
+
+  // ---------------------------------------------------------------------------
+  // أدوات ترميز وقراءة بيانات تعليقات CAESIUM وخصائص PDF القياسية
+  // ---------------------------------------------------------------------------
+
+  static String _encodeCesiumMeta(Map<String, dynamic> meta) {
+    return base64Url.encode(utf8.encode(jsonEncode(meta))).replaceAll('=', '');
+  }
+
+  static Rect _computeInkBoundingBox(List<InkPoint> points, double strokeWidth) {
+    if (points.isEmpty) return Rect.zero;
+    double minX = points.first.x;
+    double maxX = points.first.x;
+    double minY = points.first.y;
+    double maxY = points.first.y;
+    for (final pt in points) {
+      minX = math.min(minX, pt.x);
+      maxX = math.max(maxX, pt.x);
+      minY = math.min(minY, pt.y);
+      maxY = math.max(maxY, pt.y);
+    }
+    return Rect.fromLTRB(minX, minY, maxX, maxY).inflate(strokeWidth);
+  }
+
+  static Rect? _readPdfRect(_ParsedPdfDocument doc, String annotBody) {
+    final span = _extractTopLevelKeySpan(annotBody, 'Rect');
+    if (span == null) return null;
+    String arrayText = span.value.trim();
+    if (!arrayText.startsWith('[')) {
+      final refMatch = RegExp(r'^(\d+)\s+\d+\s+R$').firstMatch(arrayText);
+      if (refMatch != null) {
+        arrayText = _readObjectBody(doc, int.parse(refMatch.group(1)!)) ?? '';
+      }
+    }
+    final nums = _pdfNumRegex
+        .allMatches(arrayText)
+        .map((m) => double.tryParse(m.group(0)!))
+        .whereType<double>()
+        .toList();
+    if (nums.length < 4) return null;
+    return Rect.fromLTRB(
+      math.min(nums[0], nums[2]),
+      math.min(nums[1], nums[3]),
+      math.max(nums[0], nums[2]),
+      math.max(nums[1], nums[3]),
+    );
+  }
+
+  static List<({double x, double y})> _readInkListPoints(
+    _ParsedPdfDocument doc,
+    String annotBody,
+  ) {
+    final span = _extractTopLevelKeySpan(annotBody, 'InkList');
+    if (span == null) return [];
+    String arrayText = span.value.trim();
+    if (!arrayText.startsWith('[')) {
+      final refMatch = RegExp(r'^(\d+)\s+\d+\s+R$').firstMatch(arrayText);
+      if (refMatch != null) {
+        arrayText = _readObjectBody(doc, int.parse(refMatch.group(1)!)) ?? '';
+      }
+    }
+    final points = <({double x, double y})>[];
+    final subArrays = RegExp(r'\[([^\[\]]+)\]').allMatches(arrayText);
+    for (final sub in subArrays) {
+      final nums = _pdfNumRegex
+          .allMatches(sub.group(1)!)
+          .map((m) => double.tryParse(m.group(0)!))
+          .whereType<double>()
+          .toList();
+      for (int i = 0; i + 1 < nums.length; i += 2) {
+        points.add((x: nums[i], y: nums[i + 1]));
+      }
+    }
+    return points;
+  }
+
+  static Color? _readPdfColor(String annotBody, String keyName) {
+    final span = _extractTopLevelKeySpan(annotBody, keyName);
+    if (span == null) return null;
+    final nums = _pdfNumRegex
+        .allMatches(span.value)
+        .map((m) => double.tryParse(m.group(0)!))
+        .whereType<double>()
+        .toList();
+    if (nums.length >= 3) {
+      final r = (nums[0] * 255.0).round().clamp(0, 255).toInt();
+      final g = (nums[1] * 255.0).round().clamp(0, 255).toInt();
+      final b = (nums[2] * 255.0).round().clamp(0, 255).toInt();
+      return Color.fromARGB(255, r, g, b);
+    } else if (nums.length == 1) {
+      final gray = (nums[0] * 255.0).round().clamp(0, 255).toInt();
+      return Color.fromARGB(255, gray, gray, gray);
+    }
+    return null;
+  }
+
+  static double? _readPdfDouble(String annotBody, String keyName) {
+    final span = _extractTopLevelKeySpan(annotBody, keyName);
+    if (span == null) return null;
+    final match = _pdfNumRegex.firstMatch(span.value);
+    return match != null ? double.tryParse(match.group(0)!) : null;
+  }
+
+  static double? _readBorderWidth(String annotBody) {
+    final bsSpan = _extractTopLevelKeySpan(annotBody, 'BS');
+    if (bsSpan == null) return null;
+    return _readPdfDouble(bsSpan.value, 'W');
+  }
+
+  static String? _readAppearanceBlendModeName(_ParsedPdfDocument doc, String annotBody) {
+    final apSpan = _extractTopLevelKeySpan(annotBody, 'AP');
+    if (apSpan == null) return null;
+    final nSpan = _extractTopLevelKeySpan(apSpan.value, 'N');
+    if (nSpan == null) return null;
+
+    final nVal = nSpan.value.trim();
+    String? formDict;
+    final refMatch = RegExp(r'^(\d+)\s+\d+\s+R$').firstMatch(nVal);
+    if (refMatch != null) {
+      final apBody = _readObjectBody(doc, int.parse(refMatch.group(1)!));
+      if (apBody != null) {
+        final dictStart = apBody.indexOf('<<');
+        if (dictStart != -1) {
+          formDict = _extractBalancedDict(apBody, dictStart)?.content ?? apBody;
+        }
+      }
+    } else if (nVal.startsWith('<<')) {
+      formDict = nVal;
+    }
+
+    if (formDict == null) return null;
+    final bmMatch = RegExp(r'/BM\s*/([A-Za-z]+)').firstMatch(formDict);
+    return bmMatch?.group(1);
+  }
+
+  static AnnotationBlendMode _annotationBlendModeFromPdfName(String? bmName) {
+    switch (bmName) {
+      case 'Multiply':
+        return AnnotationBlendMode.multiply;
+      case 'Screen':
+        return AnnotationBlendMode.screen;
+      case 'Overlay':
+        return AnnotationBlendMode.overlay;
+      case 'Lighten':
+        return AnnotationBlendMode.lighten;
+      case 'Difference':
+        return AnnotationBlendMode.difference;
+      case 'Normal':
+        return AnnotationBlendMode.normal;
+      default:
+        return AnnotationBlendMode.multiply;
+    }
   }
 
   // ---------------------------------------------------------------------------

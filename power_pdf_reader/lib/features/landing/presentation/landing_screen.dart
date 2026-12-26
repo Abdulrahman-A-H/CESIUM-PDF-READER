@@ -164,6 +164,15 @@ class _LandingScreenState extends State<LandingScreen> {
         resolvedName = refreshed.name;
         resolvedSourceUri = refreshed.sourceUri;
         resolvedWritable = refreshed.isWritable;
+      } else if (!File(resolvedPath).existsSync()) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('تعذر الوصول إلى الملف الأصلي؛ ربما تم نقله أو حذفه.'),
+            ),
+          );
+        }
+        return;
       }
     }
 

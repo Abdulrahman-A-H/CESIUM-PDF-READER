@@ -11,19 +11,46 @@ import '../../drawing_engine/domain/models/ink_point.dart';
 /// خدمة الحفظ والتحميل الفوري للتعليقات والرسومات لكل ملف PDF على حدة
 /// تضمن بقاء جميع التعديلات (بما فيها BlendMode و Pressure و BrushType) واسترجاعها فوراً عند إعادة فتح الملف.
 class AnnotationStorageService {
-  static Future<File> _getStorageFile(String pdfPath, {String? sourceUri}) async {
+  static Future<Directory> _getAnnotationsDir() async {
     final supportDir = await getApplicationSupportDirectory();
     final annotsDir = Directory(p.join(supportDir.path, 'pdf_annotations'));
     if (!annotsDir.existsSync()) {
       annotsDir.createSync(recursive: true);
     }
+    return annotsDir;
+  }
 
-    // استخدام المعرف الثابت: الـ sourceUri (إن وجد) أو المسار الحقيقي للملف (بدون حجم الملف المتغير)
+  /// بصمة ثابتة مبنية على أول 64 كيلوبايت من محتوى الملف فقط (لا تتغير عند الحفظ التراكمي أو نقل/إعادة تسمية الملف)
+  static String? _computeContentKey(String pdfPath) {
+    try {
+      final file = File(pdfPath);
+      if (!file.existsSync()) return null;
+      final raf = file.openSync(mode: FileMode.read);
+      try {
+        final bytes = raf.readSync(65536);
+        if (bytes.isEmpty) return null;
+        int hash = 0xcbf29ce484222325;
+        for (final b in bytes) {
+          hash ^= b;
+          hash = (hash * 0x100000001b3) & 0x7FFFFFFFFFFFFFFF;
+        }
+        return 'c_${hash.toRadixString(16)}.json';
+      } finally {
+        raf.closeSync();
+      }
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// المفتاح القديم المعتمد على المسار أو sourceUri (للتوافق الخلفي أثناء القراءة والتنظيف)
+  static Future<File> _getLegacyStorageFile(String pdfPath, {String? sourceUri}) async {
+    final annotsDir = await _getAnnotationsDir();
     final String rawKey = (sourceUri != null && sourceUri.isNotEmpty)
         ? sourceUri
         : (pdfPath.contains('/cache/') ? p.basename(pdfPath) : pdfPath);
 
-    // تحويل المفتاح إلى اسم ملف آمن (FNV-1a 64-bit hex + basename)
+    // تحويل المفتاح إلى اسم ملف آمن (FNV-1a 64-bit hex)
     int hash = 0xcbf29ce484222325;
     for (final unit in utf8.encode(rawKey)) {
       hash ^= unit;
@@ -33,22 +60,33 @@ class AnnotationStorageService {
     return File(p.join(annotsDir.path, safeName));
   }
 
-  /// حفظ كافة الإضافات وضربات القلم للملف المحدد
+  static Future<File> _getStorageFile(String pdfPath, {String? sourceUri}) async {
+    final annotsDir = await _getAnnotationsDir();
+    final contentKey = _computeContentKey(pdfPath);
+    if (contentKey != null) {
+      return File(p.join(annotsDir.path, contentKey));
+    }
+    return _getLegacyStorageFile(pdfPath, sourceUri: sourceUri);
+  }
+
+  /// حفظ كافة الإضافات وضربات القلم ومعرفات العناصر المحذوفة للملف المحدد
   static Future<bool> saveForFile({
     required String pdfPath,
     String? sourceUri,
     required List<PdfAnnotation> annotations,
     required List<InkStroke> inkStrokes,
+    Set<String> deletedIds = const {},
   }) async {
     try {
       final storageFile = await _getStorageFile(pdfPath, sourceUri: sourceUri);
       final targetPath = storageFile.path;
       final payload = {
-        'version': 1,
+        'version': 2,
         'pdfPath': pdfPath,
         'updatedAt': DateTime.now().toIso8601String(),
         'annotations': annotations.map(_annotationToJson).toList(),
         'inkStrokes': inkStrokes.map(_inkStrokeToJson).toList(),
+        'deletedIds': deletedIds.toList(),
       };
       // كتابة ذرية في Isolate خلفي لمنع أي تقطيع أو لاج في الواجهة أثناء الرسم والتظليل
       await Isolate.run(() {
@@ -68,34 +106,100 @@ class AnnotationStorageService {
     }
   }
 
-  /// استرجاع الإضافات وضربات القلم المحفوظة للملف عند فتحه
-  static Future<({List<PdfAnnotation> annotations, List<InkStroke> inkStrokes})> loadForFile(
+  /// استرجاع الإضافات وضربات القلم ومعرفات الحذف المحفوظة للملف عند فتحه
+  static Future<({
+    List<PdfAnnotation> annotations,
+    List<InkStroke> inkStrokes,
+    Set<String> deletedIds,
+  })> loadForFile(
     String pdfPath, {
     String? sourceUri,
   }) async {
     try {
       final storageFile = await _getStorageFile(pdfPath, sourceUri: sourceUri);
-      if (!storageFile.existsSync()) {
-        return (annotations: <PdfAnnotation>[], inkStrokes: <InkStroke>[]);
+      File? fileToRead;
+      if (storageFile.existsSync()) {
+        fileToRead = storageFile;
+      } else {
+        final legacyFile = await _getLegacyStorageFile(pdfPath, sourceUri: sourceUri);
+        if (legacyFile.path != storageFile.path && legacyFile.existsSync()) {
+          fileToRead = legacyFile;
+        }
       }
 
-      final raw = await storageFile.readAsString();
-      final Map<String, dynamic> data = json.decode(raw);
+      if (fileToRead == null) {
+        return (
+          annotations: <PdfAnnotation>[],
+          inkStrokes: <InkStroke>[],
+          deletedIds: <String>{},
+        );
+      }
 
-      final annotations = (data['annotations'] as List<dynamic>? ?? [])
-          .map((e) => _annotationFromJson(e as Map<String, dynamic>))
+      final raw = await fileToRead.readAsString();
+      final decoded = json.decode(raw);
+      if (decoded is! Map<String, dynamic>) {
+        return (
+          annotations: <PdfAnnotation>[],
+          inkStrokes: <InkStroke>[],
+          deletedIds: <String>{},
+        );
+      }
+
+      final annotations = (decoded['annotations'] as List<dynamic>? ?? [])
+          .whereType<Map<String, dynamic>>()
+          .map(_annotationFromJson)
           .whereType<PdfAnnotation>()
           .toList();
 
-      final inkStrokes = (data['inkStrokes'] as List<dynamic>? ?? [])
-          .map((e) => _inkStrokeFromJson(e as Map<String, dynamic>))
+      final inkStrokes = (decoded['inkStrokes'] as List<dynamic>? ?? [])
+          .whereType<Map<String, dynamic>>()
+          .map(_inkStrokeFromJson)
           .whereType<InkStroke>()
           .toList();
 
-      return (annotations: annotations, inkStrokes: inkStrokes);
+      final rawDeleted = decoded['deletedIds'];
+      final deletedIds = rawDeleted is List
+          ? rawDeleted.whereType<String>().toSet()
+          : <String>{};
+
+      return (
+        annotations: annotations,
+        inkStrokes: inkStrokes,
+        deletedIds: deletedIds,
+      );
     } catch (e) {
       debugPrint('AnnotationStorageService.loadForFile error: $e');
-      return (annotations: <PdfAnnotation>[], inkStrokes: <InkStroke>[]);
+      return (
+        annotations: <PdfAnnotation>[],
+        inkStrokes: <InkStroke>[],
+        deletedIds: <String>{},
+      );
+    }
+  }
+
+  /// حذف ملفات المسودة المؤقتة (بصمة المحتوى والمسار القديم وملفات `.tmp`) بأمان
+  static Future<void> clearDraftForFile(String pdfPath, {String? sourceUri}) async {
+    try {
+      final contentFile = await _getStorageFile(pdfPath, sourceUri: sourceUri);
+      final legacyFile = await _getLegacyStorageFile(pdfPath, sourceUri: sourceUri);
+      final candidates = <String>{
+        contentFile.path,
+        '${contentFile.path}.tmp',
+        legacyFile.path,
+        '${legacyFile.path}.tmp',
+      };
+      for (final filePath in candidates) {
+        try {
+          final file = File(filePath);
+          if (file.existsSync()) {
+            file.deleteSync();
+          }
+        } catch (e) {
+          debugPrint('AnnotationStorageService.clearDraftForFile delete error ($filePath): $e');
+        }
+      }
+    } catch (e) {
+      debugPrint('AnnotationStorageService.clearDraftForFile error: $e');
     }
   }
 

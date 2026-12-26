@@ -140,6 +140,10 @@ class MainActivity : FlutterActivity() {
                     try {
                         val ok = writeLocalFileToUri(File(localPath), Uri.parse(uriStr))
                         if (ok) {
+                            try {
+                                val marker = dirtyMarkerFor(localPath)
+                                if (marker.exists()) marker.delete()
+                            } catch (_: Exception) {}
                             result.success(true)
                         } else {
                             result.error("WRITE_DENIED", "تعذر الكتابة إلى الملف الأصلي عبر مزود النظام", null)
@@ -149,6 +153,28 @@ class MainActivity : FlutterActivity() {
                     } catch (e: Exception) {
                         result.error("WRITE_FAILED", e.message ?: "خطأ غير متوقع أثناء الكتابة", null)
                     }
+                }
+
+                "setWorkingCopyDirty" -> {
+                    val localPath = call.argument<String>("localPath")
+                    val dirty = call.argument<Boolean>("dirty") ?: false
+                    if (!localPath.isNullOrBlank()) {
+                        try {
+                            val workingDir = File(filesDir, "saf_working")
+                            val workingCanonical = workingDir.canonicalPath
+                            val targetCanonical = File(localPath).canonicalPath
+                            val marker = dirtyMarkerFor(localPath)
+                            if (dirty) {
+                                if (targetCanonical.startsWith("$workingCanonical${File.separator}")) {
+                                    marker.parentFile?.let { if (!it.exists()) it.mkdirs() }
+                                    marker.writeText("1")
+                                }
+                            } else {
+                                if (marker.exists()) marker.delete()
+                            }
+                        } catch (_: Exception) {}
+                    }
+                    result.success(true)
                 }
 
                 "saveCopyViaSaf" -> {
@@ -364,6 +390,8 @@ class MainActivity : FlutterActivity() {
         return false
     }
 
+    private fun dirtyMarkerFor(path: String): File = File("$path.dirty")
+
     private fun copyUriToWorkingFile(uri: Uri, displayName: String): File? {
         val workingDir = File(filesDir, "saf_working")
         if (!workingDir.exists()) workingDir.mkdirs()
@@ -374,6 +402,10 @@ class MainActivity : FlutterActivity() {
             .joinToString("") { "%02x".format(it) }
         val safeName = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
         val destFile = File(workingDir, "${digest}_$safeName")
+
+        if (destFile.exists() && dirtyMarkerFor(destFile.absolutePath).exists()) {
+            return destFile
+        }
 
         return try {
             contentResolver.openInputStream(uri)?.use { input ->
