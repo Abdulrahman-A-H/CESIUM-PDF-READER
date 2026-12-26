@@ -26,7 +26,7 @@ class DockedAnnotationToolbar extends ConsumerWidget {
     void toggleToolWithPanel(AnnotationType tool) {
       if (state.activeTool != tool) {
         notifier.selectTool(tool);
-        ref.read(openToolPanelProvider.notifier).state = tool;
+        ref.read(openToolPanelProvider.notifier).state = null;
       } else {
         ref.read(openToolPanelProvider.notifier).state =
             openPanel == tool ? null : tool;

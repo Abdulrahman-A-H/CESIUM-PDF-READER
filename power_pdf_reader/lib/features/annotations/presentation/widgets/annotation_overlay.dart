@@ -850,7 +850,11 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
       ],
     );
 
-    final allowFingerHere = annotState.isDrawingActive && annotState.drawWithFinger;
+    if (!annotState.isDrawingActive) {
+      return IgnorePointer(child: layers);
+    }
+
+    final allowFingerHere = annotState.drawWithFinger;
 
     final gestureLayer = RawGestureDetector(
       behavior: HitTestBehavior.translucent,
