@@ -535,6 +535,12 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
           : state.pdfReloadTrigger,
     );
 
+    if (!isReadOnlySnapshot &&
+        deletedSnapshot.isNotEmpty &&
+        newPendingDeletes.any((id) => !deletedSnapshot.contains(id))) {
+      unawaited(flushAutoSave(syncToPdf: true));
+    }
+
     return pdfResult;
   }
 
@@ -745,12 +751,26 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     state = state.copyWith(clearSelection: true);
   }
 
+  void _syncAfterSelectionMutation(
+    Set<String> prevPendingDeleted,
+    Set<String> newPendingDeleted,
+  ) {
+    final hasNewEmbeddedDeletion =
+        newPendingDeleted.any((id) => !prevPendingDeleted.contains(id));
+    if (hasNewEmbeddedDeletion && !state.isReadOnly) {
+      unawaited(flushAutoSave(syncToPdf: true));
+    } else {
+      _scheduleAutoSave();
+    }
+  }
+
   void moveSelection(Offset pdfDelta) {
     if (!state.hasSelection) return;
     if (pdfDelta.dx.abs() < 0.01 && pdfDelta.dy.abs() < 0.01) return;
 
     _pushHistorySnapshot();
 
+    final prevPending = state.pendingDeletedIds;
     final newSelectedAnnots = <String>{};
     final newSelectedStrokes = <String>{};
 
@@ -780,10 +800,12 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       );
     }).toList();
 
+    final newPending = _computePendingDeletedIds(updatedAnnots, updatedStrokes);
+
     state = state.copyWith(
       annotations: updatedAnnots,
       inkStrokes: updatedStrokes,
-      pendingDeletedIds: _computePendingDeletedIds(updatedAnnots, updatedStrokes),
+      pendingDeletedIds: newPending,
       selectedAnnotationIds: newSelectedAnnots,
       selectedInkStrokeIds: newSelectedStrokes,
       isDirty: true,
@@ -791,7 +813,7 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       canRedo: false,
       pdfSyncStatus: state.isReadOnly ? PdfSyncStatus.error : PdfSyncStatus.draftOnly,
     );
-    _scheduleAutoSave();
+    _syncAfterSelectionMutation(prevPending, newPending);
   }
 
   void scaleSelection({
@@ -812,6 +834,7 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
 
     _pushHistorySnapshot();
 
+    final prevPending = state.pendingDeletedIds;
     final newSelectedAnnots = <String>{};
     final newSelectedStrokes = <String>{};
 
@@ -850,10 +873,12 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       );
     }).toList();
 
+    final newPending = _computePendingDeletedIds(updatedAnnots, updatedStrokes);
+
     state = state.copyWith(
       annotations: updatedAnnots,
       inkStrokes: updatedStrokes,
-      pendingDeletedIds: _computePendingDeletedIds(updatedAnnots, updatedStrokes),
+      pendingDeletedIds: newPending,
       selectedAnnotationIds: newSelectedAnnots,
       selectedInkStrokeIds: newSelectedStrokes,
       isDirty: true,
@@ -861,13 +886,14 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       canRedo: false,
       pdfSyncStatus: state.isReadOnly ? PdfSyncStatus.error : PdfSyncStatus.draftOnly,
     );
-    _scheduleAutoSave();
+    _syncAfterSelectionMutation(prevPending, newPending);
   }
 
   void deleteSelection() {
     if (!state.hasSelection) return;
     _pushHistorySnapshot();
 
+    final prevPending = state.pendingDeletedIds;
     final updatedAnnots = state.annotations
         .where((a) => !state.selectedAnnotationIds.contains(a.id))
         .toList();
@@ -875,23 +901,26 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
         .where((s) => !state.selectedInkStrokeIds.contains(s.id))
         .toList();
 
+    final newPending = _computePendingDeletedIds(updatedAnnots, updatedStrokes);
+
     state = state.copyWith(
       annotations: updatedAnnots,
       inkStrokes: updatedStrokes,
-      pendingDeletedIds: _computePendingDeletedIds(updatedAnnots, updatedStrokes),
+      pendingDeletedIds: newPending,
       clearSelection: true,
       isDirty: true,
       canUndo: true,
       canRedo: false,
       pdfSyncStatus: state.isReadOnly ? PdfSyncStatus.error : PdfSyncStatus.draftOnly,
     );
-    _scheduleAutoSave();
+    _syncAfterSelectionMutation(prevPending, newPending);
   }
 
   void recolorSelection(Color newColor) {
     if (!state.hasSelection) return;
     _pushHistorySnapshot();
 
+    final prevPending = state.pendingDeletedIds;
     final newSelectedAnnots = <String>{};
     final newSelectedStrokes = <String>{};
 
@@ -919,10 +948,12 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       );
     }).toList();
 
+    final newPending = _computePendingDeletedIds(updatedAnnots, updatedStrokes);
+
     state = state.copyWith(
       annotations: updatedAnnots,
       inkStrokes: updatedStrokes,
-      pendingDeletedIds: _computePendingDeletedIds(updatedAnnots, updatedStrokes),
+      pendingDeletedIds: newPending,
       selectedAnnotationIds: newSelectedAnnots,
       selectedInkStrokeIds: newSelectedStrokes,
       isDirty: true,
@@ -930,7 +961,7 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       canRedo: false,
       pdfSyncStatus: state.isReadOnly ? PdfSyncStatus.error : PdfSyncStatus.draftOnly,
     );
-    _scheduleAutoSave();
+    _syncAfterSelectionMutation(prevPending, newPending);
   }
 
   void duplicateSelection() {
