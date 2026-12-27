@@ -1,10 +1,130 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:power_pdf_reader/features/annotations/domain/models/pdf_annotation.dart';
 import 'package:power_pdf_reader/features/annotations/presentation/controllers/annotation_controller.dart';
 import 'package:power_pdf_reader/features/annotations/presentation/widgets/blend_mode_selector_dialog.dart';
 import 'advanced_color_picker_sheet.dart';
 import 'animated_tool_item.dart';
+
+class _QuickAccessColorsState {
+  final List<Color> penColors;
+  final List<Color> highlighterColors;
+
+  const _QuickAccessColorsState({
+    required this.penColors,
+    required this.highlighterColors,
+  });
+
+  _QuickAccessColorsState copyWith({
+    List<Color>? penColors,
+    List<Color>? highlighterColors,
+  }) {
+    return _QuickAccessColorsState(
+      penColors: penColors ?? this.penColors,
+      highlighterColors: highlighterColors ?? this.highlighterColors,
+    );
+  }
+}
+
+class _QuickAccessColorsNotifier extends StateNotifier<_QuickAccessColorsState> {
+  static const _penKey = 'quick_access_pen_colors_v1';
+  static const _highlighterKey = 'quick_access_highlighter_colors_v1';
+
+  static const List<Color> _defaultPenColors = [
+    Color(0xFF1E88E5),
+    Color(0xFF111111),
+    Color(0xFFE53935),
+    Color(0xFF2E7D32),
+    Color(0xFF8E24AA),
+    Color(0xFFFFFFFF),
+  ];
+
+  static const List<Color> _defaultHighlighterColors = [
+    Color(0xFFFFEB3B),
+    Color(0xFF00E676),
+    Color(0xFF00E5FF),
+    Color(0xFFFF4081),
+    Color(0xFFFF9100),
+  ];
+
+  _QuickAccessColorsNotifier()
+      : super(
+          const _QuickAccessColorsState(
+            penColors: _defaultPenColors,
+            highlighterColors: _defaultHighlighterColors,
+          ),
+        ) {
+    _load();
+  }
+
+  static String _toHex(Color c) {
+    return (c.value & 0xFFFFFF).toRadixString(16).padLeft(6, '0').toUpperCase();
+  }
+
+  static List<Color>? _parseList(List<String>? raw) {
+    if (raw == null) return null;
+    return raw
+        .map((hex) => int.tryParse(hex, radix: 16))
+        .whereType<int>()
+        .map((val) => Color(0xFF000000 | val))
+        .toList();
+  }
+
+  Future<void> _load() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final savedPen = _parseList(prefs.getStringList(_penKey));
+      final savedHighlighter = _parseList(prefs.getStringList(_highlighterKey));
+      if (!mounted) return;
+      if (savedPen != null || savedHighlighter != null) {
+        state = state.copyWith(
+          penColors: savedPen,
+          highlighterColors: savedHighlighter,
+        );
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _save(String key, List<Color> colors) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(key, colors.map(_toHex).toList());
+    } catch (_) {}
+  }
+
+  void addColor({required bool isHighlighter, required Color color}) {
+    final normalized = Color(0xFF000000 | (color.value & 0xFFFFFF));
+    final current = isHighlighter ? state.highlighterColors : state.penColors;
+    if (current.any((c) => c.value == normalized.value)) return;
+    final updated = [...current, normalized];
+    if (isHighlighter) {
+      state = state.copyWith(highlighterColors: updated);
+      _save(_highlighterKey, updated);
+    } else {
+      state = state.copyWith(penColors: updated);
+      _save(_penKey, updated);
+    }
+  }
+
+  void removeColor({required bool isHighlighter, required Color color}) {
+    final current = isHighlighter ? state.highlighterColors : state.penColors;
+    final updated = current.where((c) => c.value != color.value).toList();
+    if (updated.length == current.length) return;
+    if (isHighlighter) {
+      state = state.copyWith(highlighterColors: updated);
+      _save(_highlighterKey, updated);
+    } else {
+      state = state.copyWith(penColors: updated);
+      _save(_penKey, updated);
+    }
+  }
+}
+
+final _quickAccessColorsProvider =
+    StateNotifierProvider<_QuickAccessColorsNotifier, _QuickAccessColorsState>(
+  (ref) => _QuickAccessColorsNotifier(),
+);
 
 /// شريط أدوات عائم ومضغوط مع إمكانية نقله بين أعلى وأسفل الصفحة
 class DockedAnnotationToolbar extends ConsumerWidget {
@@ -313,21 +433,12 @@ class _ToolBadgeButton extends StatelessWidget {
 }
 
 /// لوحة خيارات القلم العادي (اللون + السُمك + معاينة حية)
-class _PenOptionsPanel extends StatelessWidget {
+class _PenOptionsPanel extends ConsumerWidget {
   final Color color;
   final double thickness;
   final ValueChanged<Color> onColorChanged;
   final ValueChanged<double> onThicknessChanged;
   final VoidCallback onClose;
-
-  static const _quickColors = [
-    Color(0xFF1E88E5), // أزرق ملكي
-    Color(0xFF111111), // أسود
-    Color(0xFFE53935), // أحمر
-    Color(0xFF2E7D32), // أخضر
-    Color(0xFF8E24AA), // بنفسجي
-    Color(0xFFFFFFFF), // أبيض
-  ];
 
   static const _quickSizes = [1.5, 2.5, 4.5, 7.5];
 
@@ -340,7 +451,12 @@ class _PenOptionsPanel extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final quickColors = ref.watch(
+      _quickAccessColorsProvider.select((s) => s.penColors),
+    );
+    final quickNotifier = ref.read(_quickAccessColorsProvider.notifier);
+
     return Container(
       margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
       padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
@@ -397,42 +513,20 @@ class _PenOptionsPanel extends StatelessWidget {
           ),
           const SizedBox(height: 10),
 
-          // الألوان + عجلة الألوان الكاملة
-          Row(
-            children: [
-              _ColorWheelTrigger(
-                selectedColor: color,
-                onColorChanged: onColorChanged,
-                showOpacitySlider: false,
-                isHighlighter: false,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: _quickColors.map((c) {
-                      final isSel = c.value == color.value;
-                      return GestureDetector(
-                        onTap: () => onColorChanged(c),
-                        child: Container(
-                          margin: const EdgeInsets.only(left: 10),
-                          width: 26,
-                          height: 26,
-                          decoration: BoxDecoration(
-                            color: c,
-                            shape: BoxShape.circle,
-                            border: isSel
-                                ? Border.all(color: Colors.amber, width: 2.5)
-                                : Border.all(color: Colors.white24, width: 1.2),
-                          ),
-                        ),
-                      );
-                    }).toList(),
-                  ),
-                ),
-              ),
-            ],
+          // الألوان السريعة القابلة للتخصيص + زر إضافة (+) + عجلة الألوان الكاملة
+          _QuickAccessColorsRow(
+            colors: quickColors,
+            selectedColor: color,
+            selectedBorderColor: Colors.amber,
+            isHighlighter: false,
+            onColorChanged: onColorChanged,
+            onAddColor: (c) {
+              quickNotifier.addColor(isHighlighter: false, color: c);
+              onColorChanged(c);
+            },
+            onRemoveColor: (c) {
+              quickNotifier.removeColor(isHighlighter: false, color: c);
+            },
           ),
           const SizedBox(height: 10),
 
@@ -496,7 +590,7 @@ class _PenOptionsPanel extends StatelessWidget {
 }
 
 /// لوحة خيارات التظليل المستطيل (اللون + Blend Mode + الشفافية)
-class _HighlighterOptionsPanel extends StatelessWidget {
+class _HighlighterOptionsPanel extends ConsumerWidget {
   final Color color;
   final double opacity;
   final AnnotationBlendMode blendMode;
@@ -504,14 +598,6 @@ class _HighlighterOptionsPanel extends StatelessWidget {
   final ValueChanged<double> onOpacityChanged;
   final ValueChanged<AnnotationBlendMode> onBlendModeChanged;
   final VoidCallback onClose;
-
-  static const _highlighterColors = [
-    Color(0xFFFFEB3B), // أصفر
-    Color(0xFF00E676), // أخضر نيون
-    Color(0xFF00E5FF), // سماوي
-    Color(0xFFFF4081), // وردي
-    Color(0xFFFF9100), // برتقالي
-  ];
 
   const _HighlighterOptionsPanel({
     required this.color,
@@ -524,7 +610,12 @@ class _HighlighterOptionsPanel extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final quickColors = ref.watch(
+      _quickAccessColorsProvider.select((s) => s.highlighterColors),
+    );
+    final quickNotifier = ref.read(_quickAccessColorsProvider.notifier);
+
     return Container(
       margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
       padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
@@ -579,44 +670,23 @@ class _HighlighterOptionsPanel extends StatelessWidget {
           ),
           const SizedBox(height: 10),
 
-          // ألوان التظليل + عجلة الألوان
-          Row(
-            children: [
-              _ColorWheelTrigger(
-                selectedColor: color,
-                initialOpacity: opacity,
-                showOpacitySlider: true,
-                isHighlighter: true,
-                onColorChanged: onColorChanged,
-                onOpacityChanged: onOpacityChanged,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: _highlighterColors.map((c) {
-                      final isSel = c.value == color.value;
-                      return GestureDetector(
-                        onTap: () => onColorChanged(c),
-                        child: Container(
-                          margin: const EdgeInsets.only(left: 10),
-                          width: 26,
-                          height: 26,
-                          decoration: BoxDecoration(
-                            color: c,
-                            shape: BoxShape.circle,
-                            border: isSel
-                                ? Border.all(color: Colors.white, width: 2.5)
-                                : Border.all(color: Colors.black38, width: 1),
-                          ),
-                        ),
-                      );
-                    }).toList(),
-                  ),
-                ),
-              ),
-            ],
+          // ألوان التظليل السريعة القابلة للتخصيص + زر إضافة (+) + عجلة الألوان
+          _QuickAccessColorsRow(
+            colors: quickColors,
+            selectedColor: color,
+            selectedBorderColor: Colors.white,
+            initialOpacity: opacity,
+            showOpacitySlider: true,
+            isHighlighter: true,
+            onColorChanged: onColorChanged,
+            onOpacityChanged: onOpacityChanged,
+            onAddColor: (c) {
+              quickNotifier.addColor(isHighlighter: true, color: c);
+              onColorChanged(c);
+            },
+            onRemoveColor: (c) {
+              quickNotifier.removeColor(isHighlighter: true, color: c);
+            },
           ),
           const SizedBox(height: 10),
 
@@ -680,6 +750,129 @@ class _HighlighterOptionsPanel extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _QuickAccessColorsRow extends StatelessWidget {
+  final List<Color> colors;
+  final Color selectedColor;
+  final Color selectedBorderColor;
+  final double initialOpacity;
+  final bool showOpacitySlider;
+  final bool isHighlighter;
+  final ValueChanged<Color> onColorChanged;
+  final ValueChanged<double>? onOpacityChanged;
+  final ValueChanged<Color> onAddColor;
+  final ValueChanged<Color> onRemoveColor;
+
+  const _QuickAccessColorsRow({
+    required this.colors,
+    required this.selectedColor,
+    required this.selectedBorderColor,
+    required this.isHighlighter,
+    required this.onColorChanged,
+    required this.onAddColor,
+    required this.onRemoveColor,
+    this.initialOpacity = 1.0,
+    this.showOpacitySlider = false,
+    this.onOpacityChanged,
+  });
+
+  Future<void> _openAddColorPicker(BuildContext context) async {
+    final result = await AdvancedColorPickerSheet.show(
+      context,
+      initialColor: selectedColor,
+      initialOpacity: initialOpacity,
+      showOpacitySlider: showOpacitySlider,
+      minOpacity: isHighlighter ? 0.15 : 0.0,
+      maxOpacity: isHighlighter ? 0.95 : 1.0,
+      isHighlighter: isHighlighter,
+    );
+    if (result == null) return;
+    onAddColor(result.color);
+    if (showOpacitySlider && onOpacityChanged != null) {
+      onOpacityChanged!(result.opacity);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        _ColorWheelTrigger(
+          selectedColor: selectedColor,
+          initialOpacity: initialOpacity,
+          showOpacitySlider: showOpacitySlider,
+          isHighlighter: isHighlighter,
+          onColorChanged: onColorChanged,
+          onOpacityChanged: onOpacityChanged,
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                ...colors.map((c) {
+                  final isSel = c.value == selectedColor.value;
+                  return Tooltip(
+                    message: 'ضغطة مطولة للحذف',
+                    child: GestureDetector(
+                      onTap: () => onColorChanged(c),
+                      onLongPress: () {
+                        onRemoveColor(c);
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('تمت إزالة اللون من الوصول السريع'),
+                            duration: Duration(milliseconds: 1200),
+                          ),
+                        );
+                      },
+                      child: Container(
+                        margin: const EdgeInsets.only(left: 10),
+                        width: 26,
+                        height: 26,
+                        decoration: BoxDecoration(
+                          color: c,
+                          shape: BoxShape.circle,
+                          border: isSel
+                              ? Border.all(color: selectedBorderColor, width: 2.5)
+                              : Border.all(
+                                  color: isHighlighter ? Colors.black38 : Colors.white24,
+                                  width: 1.2,
+                                ),
+                        ),
+                      ),
+                    ),
+                  );
+                }),
+                Tooltip(
+                  message: 'إضافة لون للوصول السريع',
+                  child: GestureDetector(
+                    onTap: () => _openAddColorPicker(context),
+                    child: Container(
+                      margin: const EdgeInsets.only(left: 10),
+                      width: 26,
+                      height: 26,
+                      decoration: BoxDecoration(
+                        color: Colors.white.withOpacity(0.08),
+                        shape: BoxShape.circle,
+                        border: Border.all(color: Colors.white38, width: 1.2),
+                      ),
+                      child: const Icon(
+                        Icons.add_rounded,
+                        size: 16,
+                        color: Colors.white70,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
