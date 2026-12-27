@@ -11,7 +11,7 @@ import '../../../drawing_engine/domain/stylus_input_filter.dart';
 import '../../../drawing_engine/domain/stroke_generator.dart';
 import '../../../palette/presentation/widgets/advanced_color_picker_sheet.dart';
 
-enum _LiveMode { none, ink, rect, lasso, dragSelection }
+enum _LiveMode { none, ink, rect, lasso, dragSelection, resizeSelection }
 
 class _SelectedRectDrawable {
   final Rect rect;
@@ -67,8 +67,10 @@ class _LiveDrawNotifier extends ChangeNotifier {
   // لأداة التحديد الحر (Lasso)
   final List<Offset> lassoPoints = [];
 
-  // لتحريك العناصر المحددة بدون إعادة بناء الويدجت
+  // لتحريك وتغيير حجم العناصر المحددة بدون إعادة بناء الويدجت
   Offset dragOffset = Offset.zero;
+  Offset? resizeAnchor;
+  double resizeScale = 1.0;
   Rect? selectionBox;
   List<_SelectedRectDrawable> selectedRects = const [];
   List<_SelectedStrokeDrawable> selectedStrokes = const [];
@@ -88,6 +90,8 @@ class _LiveDrawNotifier extends ChangeNotifier {
     liveDragRect = null;
     lassoPoints.clear();
     dragOffset = Offset.zero;
+    resizeAnchor = null;
+    resizeScale = 1.0;
     notifyListeners();
   }
 
@@ -122,6 +126,8 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
   Offset? _shapeDragStart;
   Offset? _shapeDragCurrent;
   Offset? _dragStartScreen;
+  Offset? _resizeAnchorScreen;
+  Offset? _resizeInitialVec;
   int? _activePointerId;
 
   @override
@@ -334,24 +340,38 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
       final selBox = _liveNotifier.selectionBox;
       if (state.hasSelection &&
           state.selectedPageNumber == widget.pageNumber &&
-          selBox != null &&
-          selBox.inflate(14.0).contains(localPos)) {
-        // سحب وتحريك العناصر المحددة بزمن استجابة صفري
-        _dragStartScreen = localPos;
-        _liveNotifier
-          ..mode = _LiveMode.dragSelection
-          ..dragOffset = Offset.zero;
-        _liveNotifier.notify();
-      } else {
-        // بدء رسم حلقة تحديد جديدة
-        _dragStartScreen = null;
-        _liveNotifier
-          ..mode = _LiveMode.lasso
-          ..dragOffset = Offset.zero
-          ..lassoPoints.clear()
-          ..lassoPoints.add(localPos);
-        _liveNotifier.notify();
+          selBox != null) {
+        final resizeHit = _hitTestResizeCorner(selBox, localPos);
+        if (resizeHit != null) {
+          _resizeAnchorScreen = resizeHit.$1;
+          _resizeInitialVec = resizeHit.$2 - resizeHit.$1;
+          _liveNotifier
+            ..mode = _LiveMode.resizeSelection
+            ..resizeAnchor = resizeHit.$1
+            ..resizeScale = 1.0;
+          _liveNotifier.notify();
+          return;
+        }
+        if (selBox.inflate(14.0).contains(localPos)) {
+          // سحب وتحريك العناصر المحددة بزمن استجابة صفري
+          _dragStartScreen = localPos;
+          _liveNotifier
+            ..mode = _LiveMode.dragSelection
+            ..dragOffset = Offset.zero;
+          _liveNotifier.notify();
+          return;
+        }
       }
+      // بدء رسم حلقة تحديد جديدة
+      _dragStartScreen = null;
+      _resizeAnchorScreen = null;
+      _resizeInitialVec = null;
+      _liveNotifier
+        ..mode = _LiveMode.lasso
+        ..dragOffset = Offset.zero
+        ..lassoPoints.clear()
+        ..lassoPoints.add(localPos);
+      _liveNotifier.notify();
       return;
     }
 
@@ -411,6 +431,20 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
 
     if (isInvertedStylus || state.activeTool == AnnotationType.eraser) {
       _eraseAtScreenPos(localPos);
+      return;
+    }
+
+    if (_liveNotifier.mode == _LiveMode.resizeSelection &&
+        _resizeAnchorScreen != null &&
+        _resizeInitialVec != null) {
+      final len0 = _resizeInitialVec!.distance;
+      if (len0 > 1e-3) {
+        final dir = _resizeInitialVec! / len0;
+        final curVec = localPos - _resizeAnchorScreen!;
+        final proj = curVec.dx * dir.dx + curVec.dy * dir.dy;
+        _liveNotifier.resizeScale = (proj / len0).clamp(0.15, 8.0);
+        _liveNotifier.notify();
+      }
       return;
     }
 
@@ -484,6 +518,31 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
     final state = ref.read(annotationProvider);
     if (!state.isDrawingActive) {
       _liveNotifier.resetTransient();
+      return;
+    }
+
+    if (_liveNotifier.mode == _LiveMode.resizeSelection) {
+      final anchorScreen = _resizeAnchorScreen;
+      final finalScale = _liveNotifier.resizeScale;
+      _resizeAnchorScreen = null;
+      _resizeInitialVec = null;
+      _liveNotifier.resetTransient();
+
+      if (anchorScreen != null &&
+          (finalScale - 1.0).abs() >= 0.005 &&
+          widget.pageSizeOnScreen.width > 0 &&
+          widget.pageSizeOnScreen.height > 0) {
+        final anchorPdf = CoordinateConverter.screenToPdfPoint(
+          screenPoint: anchorScreen,
+          pageSizeOnScreen: widget.pageSizeOnScreen,
+          originalPdfPageSize: widget.originalPdfPageSize,
+        );
+        ref.read(annotationProvider.notifier).scaleSelection(
+              anchorPdf: anchorPdf,
+              scale: finalScale,
+            );
+        widget.onAnnotationCommitted?.call();
+      }
       return;
     }
 
@@ -721,12 +780,34 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
     return inside;
   }
 
+  (Offset anchor, Offset corner)? _hitTestResizeCorner(Rect box, Offset pos) {
+    const hitRadius = 18.0;
+    final pairs = <(Offset, Offset)>[
+      (box.bottomRight, box.topLeft),
+      (box.bottomLeft, box.topRight),
+      (box.topRight, box.bottomLeft),
+      (box.topLeft, box.bottomRight),
+    ];
+    (Offset, Offset)? best;
+    double bestDist = hitRadius;
+    for (final pair in pairs) {
+      final dist = (pos - pair.$2).distance;
+      if (dist <= bestDist) {
+        bestDist = dist;
+        best = pair;
+      }
+    }
+    return best;
+  }
+
   void _onPointerCancel() {
     _activePointerId = null;
     _activeScreenPoints.clear();
     _shapeDragStart = null;
     _shapeDragCurrent = null;
     _dragStartScreen = null;
+    _resizeAnchorScreen = null;
+    _resizeInitialVec = null;
     _liveNotifier.resetTransient();
   }
 
@@ -1163,13 +1244,22 @@ class _LiveDrawingPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    // 1. رسم العناصر المحددة بالـ Lasso (ثابتة أو أثناء سحبها بالـ dragOffset)
+    // 1. رسم العناصر المحددة بالـ Lasso (ثابتة أو أثناء سحبها بالـ dragOffset أو تغيير حجمها)
     if (notifier.selectionBox != null) {
-      final dx = notifier.mode == _LiveMode.dragSelection ? notifier.dragOffset.dx : 0.0;
-      final dy = notifier.mode == _LiveMode.dragSelection ? notifier.dragOffset.dy : 0.0;
+      final isDragging = notifier.mode == _LiveMode.dragSelection;
+      final isResizing =
+          notifier.mode == _LiveMode.resizeSelection && notifier.resizeAnchor != null;
+      final dx = isDragging ? notifier.dragOffset.dx : 0.0;
+      final dy = isDragging ? notifier.dragOffset.dy : 0.0;
+      final anchor = notifier.resizeAnchor;
+      final scale = isResizing ? notifier.resizeScale : 1.0;
 
       canvas.save();
-      if (dx != 0.0 || dy != 0.0) {
+      if (isResizing && anchor != null && scale != 1.0) {
+        canvas.translate(anchor.dx, anchor.dy);
+        canvas.scale(scale, scale);
+        canvas.translate(-anchor.dx, -anchor.dy);
+      } else if (dx != 0.0 || dy != 0.0) {
         canvas.translate(dx, dy);
       }
 
@@ -1208,19 +1298,57 @@ class _LiveDrawingPainter extends CustomPainter {
         ..style = PaintingStyle.fill;
       canvas.drawRect(box, boxFill);
 
+      canvas.restore();
+
+      Offset transformPt(Offset pt) {
+        if (isResizing && anchor != null && scale != 1.0) {
+          return Offset(
+            anchor.dx + (pt.dx - anchor.dx) * scale,
+            anchor.dy + (pt.dy - anchor.dy) * scale,
+          );
+        }
+        return Offset(pt.dx + dx, pt.dy + dy);
+      }
+
+      final displayBox = Rect.fromPoints(
+        transformPt(box.topLeft),
+        transformPt(box.bottomRight),
+      );
+
       final boxBorder = Paint()
         ..color = const Color(0xFF2979FF)
         ..style = PaintingStyle.stroke
         ..strokeWidth = 1.6;
       _drawDashedPolyline(
         canvas,
-        [box.topLeft, box.topRight, box.bottomRight, box.bottomLeft, box.topLeft],
+        [
+          displayBox.topLeft,
+          displayBox.topRight,
+          displayBox.bottomRight,
+          displayBox.bottomLeft,
+          displayBox.topLeft,
+        ],
         boxBorder,
         dash: 6.0,
         gap: 4.0,
       );
 
-      canvas.restore();
+      final handleFill = Paint()
+        ..color = Colors.white
+        ..style = PaintingStyle.fill;
+      final handleBorder = Paint()
+        ..color = const Color(0xFF2979FF)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.8;
+      for (final corner in [
+        displayBox.topLeft,
+        displayBox.topRight,
+        displayBox.bottomRight,
+        displayBox.bottomLeft,
+      ]) {
+        canvas.drawCircle(corner, 5.5, handleFill);
+        canvas.drawCircle(corner, 5.5, handleBorder);
+      }
     }
 
     // 2. رسم حلقة الـ Lasso الحية

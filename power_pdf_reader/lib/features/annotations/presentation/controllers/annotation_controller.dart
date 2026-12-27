@@ -794,6 +794,76 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     _scheduleAutoSave();
   }
 
+  void scaleSelection({
+    required Offset anchorPdf,
+    required double scale,
+  }) {
+    if (!state.hasSelection) return;
+    if (!scale.isFinite || scale <= 0.0 || (scale - 1.0).abs() < 0.005) return;
+
+    Rect scaleRect(Rect rect) {
+      return Rect.fromLTRB(
+        anchorPdf.dx + (rect.left - anchorPdf.dx) * scale,
+        anchorPdf.dy + (rect.top - anchorPdf.dy) * scale,
+        anchorPdf.dx + (rect.right - anchorPdf.dx) * scale,
+        anchorPdf.dy + (rect.bottom - anchorPdf.dy) * scale,
+      );
+    }
+
+    _pushHistorySnapshot();
+
+    final newSelectedAnnots = <String>{};
+    final newSelectedStrokes = <String>{};
+
+    final updatedAnnots = state.annotations.map((a) {
+      if (!state.selectedAnnotationIds.contains(a.id)) return a;
+      final newId = _nextId();
+      newSelectedAnnots.add(newId);
+      return a.copyWith(
+        id: newId,
+        pdfRect: scaleRect(a.pdfRect),
+        strokeWidth: (a.strokeWidth * scale).clamp(0.2, 200.0),
+      );
+    }).toList();
+
+    final updatedStrokes = state.inkStrokes.map((s) {
+      if (!state.selectedInkStrokeIds.contains(s.id)) return s;
+      final newId = _nextId();
+      newSelectedStrokes.add(newId);
+      return InkStroke(
+        id: newId,
+        pageNumber: s.pageNumber,
+        brushType: s.brushType,
+        points: s.points
+            .map(
+              (p) => p.copyWith(
+                x: anchorPdf.dx + (p.x - anchorPdf.dx) * scale,
+                y: anchorPdf.dy + (p.y - anchorPdf.dy) * scale,
+              ),
+            )
+            .toList(growable: false),
+        color: s.color,
+        strokeWidth: (s.strokeWidth * scale).clamp(0.2, 200.0),
+        opacity: s.opacity,
+        blendMode: s.blendMode,
+        boundingBox: scaleRect(s.boundingBox),
+      );
+    }).toList();
+
+    state = state.copyWith(
+      annotations: updatedAnnots,
+      inkStrokes: updatedStrokes,
+      pendingDeletedIds: _computePendingDeletedIds(updatedAnnots, updatedStrokes),
+      selectedAnnotationIds: newSelectedAnnots,
+      selectedInkStrokeIds: newSelectedStrokes,
+      isDirty: true,
+      canUndo: true,
+      canRedo: false,
+      pdfSyncStatus: state.isReadOnly ? PdfSyncStatus.error : PdfSyncStatus.draftOnly,
+    );
+    _scheduleAutoSave();
+  }
+
   void deleteSelection() {
     if (!state.hasSelection) return;
     _pushHistorySnapshot();
