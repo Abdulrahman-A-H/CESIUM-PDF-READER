@@ -733,9 +733,9 @@ class _HighlighterOptionsPanel extends ConsumerWidget {
                     thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
                   ),
                   child: Slider(
-                    value: opacity.clamp(0.15, 0.95).toDouble(),
+                    value: opacity.clamp(0.15, 1.0).toDouble(),
                     min: 0.15,
-                    max: 0.95,
+                    max: 1.0,
                     activeColor: color,
                     inactiveColor: Colors.white24,
                     onChanged: onOpacityChanged,
@@ -786,7 +786,7 @@ class _QuickAccessColorsRow extends StatelessWidget {
       initialOpacity: initialOpacity,
       showOpacitySlider: showOpacitySlider,
       minOpacity: isHighlighter ? 0.15 : 0.0,
-      maxOpacity: isHighlighter ? 0.95 : 1.0,
+      maxOpacity: 1.0,
       isHighlighter: isHighlighter,
     );
     if (result == null) return;
@@ -901,7 +901,7 @@ class _ColorWheelTrigger extends StatelessWidget {
       initialOpacity: initialOpacity,
       showOpacitySlider: showOpacitySlider,
       minOpacity: isHighlighter ? 0.15 : 0.0,
-      maxOpacity: isHighlighter ? 0.95 : 1.0,
+      maxOpacity: 1.0,
       isHighlighter: isHighlighter,
     );
     if (result == null) return;

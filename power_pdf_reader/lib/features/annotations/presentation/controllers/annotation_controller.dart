@@ -647,7 +647,7 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
   }
 
   void setHighlighterOpacity(double opacity) {
-    final clamped = opacity.clamp(0.15, 0.95).toDouble();
+    final clamped = opacity.clamp(0.15, 1.0).toDouble();
     state = state.copyWith(
       highlighterOpacity: clamped,
       activeOpacity: !state.isInkDrawingActive ? clamped : state.activeOpacity,
