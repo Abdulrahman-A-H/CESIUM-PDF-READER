@@ -11,7 +11,7 @@ import '../../../drawing_engine/domain/stylus_input_filter.dart';
 import '../../../drawing_engine/domain/stroke_generator.dart';
 import '../../../palette/presentation/widgets/advanced_color_picker_sheet.dart';
 
-enum _LiveMode { none, ink, rect, lasso, dragSelection, resizeSelection }
+enum _LiveMode { none, ink, rect, lasso, dragSelection, resizeSelection, eraser }
 
 class _SelectedRectDrawable {
   final Rect rect;
@@ -67,6 +67,10 @@ class _LiveDrawNotifier extends ChangeNotifier {
   // لأداة التحديد الحر (Lasso)
   final List<Offset> lassoPoints = [];
 
+  // لمؤشر الممحاة الحي
+  Offset? eraserPos;
+  double eraserRadius = 10.0;
+
   // لتحريك وتغيير حجم العناصر المحددة بدون إعادة بناء الويدجت
   Offset dragOffset = Offset.zero;
   Offset? resizeAnchor;
@@ -89,6 +93,7 @@ class _LiveDrawNotifier extends ChangeNotifier {
     pointCount = 0;
     liveDragRect = null;
     lassoPoints.clear();
+    eraserPos = null;
     dragOffset = Offset.zero;
     resizeAnchor = null;
     resizeScale = 1.0;
@@ -129,6 +134,8 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
   Offset? _resizeAnchorScreen;
   Offset? _resizeInitialVec;
   int? _activePointerId;
+  bool _erasedDuringGesture = false;
+  bool _pushedEraseHistory = false;
 
   @override
   void dispose() {
@@ -323,6 +330,13 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
     if (event.kind == PointerDeviceKind.invertedStylus ||
         state.activeTool == AnnotationType.eraser) {
       _activePointerId = event.pointer;
+      _erasedDuringGesture = false;
+      _pushedEraseHistory = false;
+      _liveNotifier
+        ..mode = _LiveMode.eraser
+        ..eraserPos = localPos
+        ..eraserRadius = state.eraserSize * 0.5;
+      _liveNotifier.notify();
       _eraseAtScreenPos(localPos);
       return;
     }
@@ -430,6 +444,11 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
     final localPos = event.localPosition;
 
     if (isInvertedStylus || state.activeTool == AnnotationType.eraser) {
+      _liveNotifier
+        ..mode = _LiveMode.eraser
+        ..eraserPos = localPos
+        ..eraserRadius = state.eraserSize * 0.5;
+      _liveNotifier.notify();
       _eraseAtScreenPos(localPos);
       return;
     }
@@ -491,6 +510,7 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
   }
 
   void _eraseAtScreenPos(Offset localPos) {
+    final state = ref.read(annotationProvider);
     final scale = CoordinateConverter.computeScale(
       pageSizeOnScreen: widget.pageSizeOnScreen,
       originalPdfPageSize: widget.originalPdfPageSize,
@@ -500,20 +520,38 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
       pageSizeOnScreen: widget.pageSizeOnScreen,
       originalPdfPageSize: widget.originalPdfPageSize,
     );
-    final pdfThreshold = 18.0 / (scale > 0 ? scale : 1.0);
+    final pdfThreshold = (state.eraserSize * 0.5) / (scale > 0 ? scale : 1.0);
     final changed = ref.read(annotationProvider.notifier).eraseAtPoint(
           pdfPoint,
           widget.pageNumber,
           threshold: pdfThreshold,
+          recordHistory: !_pushedEraseHistory,
         );
     if (changed) {
+      _pushedEraseHistory = true;
+      _erasedDuringGesture = true;
       widget.onAnnotationCommitted?.call();
+    }
+  }
+
+  void _finalizeEraseGesture() {
+    final didErase = _erasedDuringGesture;
+    _erasedDuringGesture = false;
+    _pushedEraseHistory = false;
+    if (didErase) {
+      ref.read(annotationProvider.notifier).syncPendingDeletesIfNeeded();
     }
   }
 
   void _onPointerUp(PointerUpEvent event) {
     if (_activePointerId != null && event.pointer != _activePointerId) return;
     _activePointerId = null;
+
+    if (_liveNotifier.mode == _LiveMode.eraser) {
+      _liveNotifier.resetTransient();
+      _finalizeEraseGesture();
+      return;
+    }
 
     final state = ref.read(annotationProvider);
     if (!state.isDrawingActive) {
@@ -801,6 +839,7 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
   }
 
   void _onPointerCancel() {
+    final wasErasing = _liveNotifier.mode == _LiveMode.eraser;
     _activePointerId = null;
     _activeScreenPoints.clear();
     _shapeDragStart = null;
@@ -809,6 +848,9 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
     _resizeAnchorScreen = null;
     _resizeInitialVec = null;
     _liveNotifier.resetTransient();
+    if (wasErasing) {
+      _finalizeEraseGesture();
+    }
   }
 
   Future<void> _openSelectionColorSheet() async {
@@ -1414,6 +1456,28 @@ class _LiveDrawingPainter extends CustomPainter {
       if (notifier.lastMid != null && notifier.lastPoint != null) {
         canvas.drawLine(notifier.lastMid!, notifier.lastPoint!, paint);
       }
+      return;
+    }
+
+    // 5. مؤشر الممحاة الحي
+    if (notifier.mode == _LiveMode.eraser && notifier.eraserPos != null) {
+      final pos = notifier.eraserPos!;
+      final radius = notifier.eraserRadius;
+      canvas.drawCircle(
+        pos,
+        radius,
+        Paint()
+          ..color = const Color(0xFFFF7043).withOpacity(0.16)
+          ..style = PaintingStyle.fill,
+      );
+      canvas.drawCircle(
+        pos,
+        radius,
+        Paint()
+          ..color = const Color(0xFFFF7043).withOpacity(0.9)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.6,
+      );
       return;
     }
 

@@ -1,12 +1,20 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/services/intent_handler.dart';
+import '../../../../core/utils/coordinate_converter.dart';
 import '../../data/annotation_storage_service.dart';
 import '../../data/pdf_incremental_saver.dart';
 import '../../domain/models/pdf_annotation.dart';
 import '../../../drawing_engine/domain/models/brush_type.dart';
 import '../../../drawing_engine/domain/models/ink_point.dart';
+
+/// وضع عمل الممحاة: مسح الضربة كاملة أو مسح جزئي (Pixel)
+enum EraserMode {
+  stroke,
+  pixel,
+}
 
 /// حالة مزامنة التعديلات مع ملف الـ PDF الفعلي على القرص
 enum PdfSyncStatus {
@@ -43,6 +51,8 @@ class AnnotationState {
   final double activeOpacity;
   final AnnotationBlendMode activeBlendMode;
   final double strokeSizeMultiplier;
+  final EraserMode eraserMode;
+  final double eraserSize;
   final bool drawWithFinger;
   final bool isSaving;
   final bool isDirty;
@@ -76,6 +86,8 @@ class AnnotationState {
     this.activeOpacity = 1.0,
     this.activeBlendMode = AnnotationBlendMode.multiply,
     this.strokeSizeMultiplier = 1.0,
+    this.eraserMode = EraserMode.stroke,
+    this.eraserSize = 20.0,
     this.drawWithFinger = false,
     this.isSaving = false,
     this.isDirty = false,
@@ -124,6 +136,8 @@ class AnnotationState {
     double? activeOpacity,
     AnnotationBlendMode? activeBlendMode,
     double? strokeSizeMultiplier,
+    EraserMode? eraserMode,
+    double? eraserSize,
     bool? drawWithFinger,
     bool? isSaving,
     bool? isDirty,
@@ -159,6 +173,8 @@ class AnnotationState {
       activeOpacity: activeOpacity ?? this.activeOpacity,
       activeBlendMode: activeBlendMode ?? this.activeBlendMode,
       strokeSizeMultiplier: strokeSizeMultiplier ?? this.strokeSizeMultiplier,
+      eraserMode: eraserMode ?? this.eraserMode,
+      eraserSize: eraserSize ?? this.eraserSize,
       drawWithFinger: drawWithFinger ?? this.drawWithFinger,
       isSaving: isSaving ?? this.isSaving,
       isDirty: isDirty ?? this.isDirty,
@@ -672,6 +688,14 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     state = state.copyWith(strokeSizeMultiplier: multiplier);
   }
 
+  void setEraserMode(EraserMode mode) {
+    state = state.copyWith(eraserMode: mode);
+  }
+
+  void setEraserSize(double size) {
+    state = state.copyWith(eraserSize: size.clamp(6.0, 64.0).toDouble());
+  }
+
   void toggleFingerDrawing() {
     state = state.copyWith(drawWithFinger: !state.drawWithFinger);
   }
@@ -702,7 +726,21 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     _scheduleAutoSave();
   }
 
-  bool eraseAtPoint(Offset pdfPoint, int pageNumber, {double threshold = 18.0}) {
+  bool eraseAtPoint(
+    Offset pdfPoint,
+    int pageNumber, {
+    double threshold = 18.0,
+    bool recordHistory = true,
+  }) {
+    if (state.eraserMode == EraserMode.pixel) {
+      return _erasePixelsAtPoint(
+        pdfPoint,
+        pageNumber,
+        radius: threshold,
+        recordHistory: recordHistory,
+      );
+    }
+
     final originalCount = state.inkStrokes.length;
     final remainingStrokes = state.inkStrokes.where((stroke) {
       if (stroke.pageNumber != pageNumber) return true;
@@ -710,7 +748,7 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     }).toList();
 
     if (remainingStrokes.length != originalCount) {
-      _pushHistorySnapshot();
+      if (recordHistory) _pushHistorySnapshot();
       state = state.copyWith(
         inkStrokes: remainingStrokes,
         pendingDeletedIds:
@@ -724,6 +762,194 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       return true;
     }
     return false;
+  }
+
+  bool _erasePixelsAtPoint(
+    Offset center,
+    int pageNumber, {
+    required double radius,
+    required bool recordHistory,
+  }) {
+    bool changed = false;
+    final updatedStrokes = <InkStroke>[];
+
+    for (final stroke in state.inkStrokes) {
+      if (stroke.pageNumber != pageNumber ||
+          !stroke.intersectsWithPoint(center, radius)) {
+        updatedStrokes.add(stroke);
+        continue;
+      }
+
+      final fragments = _clipStrokeByCircle(stroke, center, radius);
+      if (fragments == null) {
+        updatedStrokes.add(stroke);
+        continue;
+      }
+
+      changed = true;
+      updatedStrokes.addAll(fragments);
+    }
+
+    if (!changed) return false;
+
+    if (recordHistory) _pushHistorySnapshot();
+    state = state.copyWith(
+      inkStrokes: updatedStrokes,
+      pendingDeletedIds:
+          _computePendingDeletedIds(state.annotations, updatedStrokes),
+      isDirty: true,
+      canUndo: true,
+      canRedo: false,
+      pdfSyncStatus: state.isReadOnly ? PdfSyncStatus.error : PdfSyncStatus.draftOnly,
+    );
+    _scheduleAutoSave();
+    return true;
+  }
+
+  /// تقسيم ضربة حبر إلى أجزاء خارج دائرة الممحاة (Pixel Erasing على مستوى الفيكتور)
+  List<InkStroke>? _clipStrokeByCircle(
+    InkStroke stroke,
+    Offset center,
+    double radius,
+  ) {
+    final pts = stroke.points;
+    if (pts.isEmpty) return null;
+
+    final effectiveR = radius + stroke.strokeWidth * 0.5;
+    final rSq = effectiveR * effectiveR;
+
+    bool isInside(InkPoint p) {
+      final dx = p.x - center.dx;
+      final dy = p.y - center.dy;
+      return (dx * dx + dy * dy) <= rSq;
+    }
+
+    if (pts.length == 1) {
+      return isInside(pts.first) ? const [] : null;
+    }
+
+    InkPoint lerpPoint(InkPoint a, InkPoint b, double t) {
+      return InkPoint(
+        x: a.x + (b.x - a.x) * t,
+        y: a.y + (b.y - a.y) * t,
+        pressure: a.pressure + (b.pressure - a.pressure) * t,
+        tilt: a.tilt + (b.tilt - a.tilt) * t,
+        timestamp: (a.timestamp + (b.timestamp - a.timestamp) * t).round(),
+      );
+    }
+
+    final chains = <List<InkPoint>>[];
+    List<InkPoint>? current;
+    bool clippedAny = false;
+
+    void flushCurrent() {
+      if (current != null && current!.isNotEmpty) {
+        chains.add(current!);
+      }
+      current = null;
+    }
+
+    for (int i = 0; i < pts.length - 1; i++) {
+      final a = pts[i];
+      final b = pts[i + 1];
+      final dx = b.x - a.x;
+      final dy = b.y - a.y;
+      final fx = a.x - center.dx;
+      final fy = a.y - center.dy;
+
+      final aCoeff = dx * dx + dy * dy;
+      if (aCoeff < 1e-12) {
+        if (fx * fx + fy * fy <= rSq) {
+          clippedAny = true;
+          flushCurrent();
+        } else {
+          current ??= [a];
+        }
+        continue;
+      }
+
+      final bCoeff = 2.0 * (fx * dx + fy * dy);
+      final cCoeff = fx * fx + fy * fy - rSq;
+      final disc = bCoeff * bCoeff - 4.0 * aCoeff * cCoeff;
+
+      if (disc <= 0.0) {
+        current ??= [a];
+        current!.add(b);
+        continue;
+      }
+
+      final sqrtDisc = math.sqrt(disc);
+      final t1 = (-bCoeff - sqrtDisc) / (2.0 * aCoeff);
+      final t2 = (-bCoeff + sqrtDisc) / (2.0 * aCoeff);
+
+      // القطعة بالكامل خارج الدائرة
+      if (t2 <= 0.0 || t1 >= 1.0) {
+        current ??= [a];
+        current!.add(b);
+        continue;
+      }
+
+      clippedAny = true;
+
+      // القطعة بالكامل داخل الدائرة
+      if (t1 <= 0.0 && t2 >= 1.0) {
+        flushCurrent();
+        continue;
+      }
+
+      // القطعة تدخل الدائرة وتخرج منها في نفس المقطع
+      if (t1 > 0.0 && t2 < 1.0) {
+        current ??= [a];
+        current!.add(lerpPoint(a, b, t1));
+        flushCurrent();
+        current = [lerpPoint(a, b, t2), b];
+        continue;
+      }
+
+      // القطعة تبدأ خارج الدائرة وتدخل فيها
+      if (t1 > 0.0 && t2 >= 1.0) {
+        current ??= [a];
+        current!.add(lerpPoint(a, b, t1));
+        flushCurrent();
+        continue;
+      }
+
+      // القطعة تبدأ داخل الدائرة وتخرج منها
+      flushCurrent();
+      current = [lerpPoint(a, b, t2), b];
+    }
+
+    flushCurrent();
+
+    if (!clippedAny) return null;
+
+    final minPoints = stroke.brushType == BrushType.ballpoint ? 1 : 2;
+    final result = <InkStroke>[];
+    for (final chain in chains) {
+      if (chain.length < minPoints) continue;
+      final unmod = List<InkPoint>.unmodifiable(chain);
+      result.add(
+        InkStroke(
+          id: _nextId(),
+          pageNumber: stroke.pageNumber,
+          brushType: stroke.brushType,
+          points: unmod,
+          color: stroke.color,
+          strokeWidth: stroke.strokeWidth,
+          opacity: stroke.opacity,
+          blendMode: stroke.blendMode,
+          boundingBox:
+              CoordinateConverter.computePdfBoundingBox(unmod, stroke.strokeWidth),
+        ),
+      );
+    }
+    return result;
+  }
+
+  /// مزامنة فورية بعد انتهاء إيماءة المسح إذا حُذفت أو عُدّلت ضربات مضمّنة في الـ PDF
+  void syncPendingDeletesIfNeeded() {
+    if (state.isReadOnly || state.pendingDeletedIds.isEmpty) return;
+    unawaited(flushAutoSave(syncToPdf: true));
   }
 
   // ---------------------------------------------------------------------------

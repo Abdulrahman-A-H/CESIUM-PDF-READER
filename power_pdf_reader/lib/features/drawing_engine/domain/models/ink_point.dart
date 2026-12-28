@@ -62,16 +62,40 @@ class InkStroke {
 
   /// فحص ما إذا كانت نقطة لمس معينة تتقاطع مع هذه الضربة (لاستخدام الممحاة)
   bool intersectsWithPoint(Offset point, double threshold) {
+    if (points.isEmpty) return false;
+
     // فحص أولي عبر المستطيل المحيط لتحقيق أقصى سرعة
-    if (!boundingBox.inflate(threshold).contains(point)) {
+    final effectiveThreshold = threshold + strokeWidth * 0.5;
+    if (!boundingBox.inflate(effectiveThreshold).contains(point)) {
       return false;
     }
 
-    // فحص دقيق عبر المسافة بين النقاط
-    for (final p in points) {
-      final dx = p.x - point.dx;
-      final dy = p.y - point.dy;
-      if ((dx * dx + dy * dy) <= (threshold * threshold)) {
+    final thresholdSq = effectiveThreshold * effectiveThreshold;
+
+    if (points.length == 1) {
+      final dx = points.first.x - point.dx;
+      final dy = points.first.y - point.dy;
+      return (dx * dx + dy * dy) <= thresholdSq;
+    }
+
+    // فحص دقيق عبر المسافة بين النقطة وكل قطعة مستقيمة في الضربة
+    for (int i = 0; i < points.length - 1; i++) {
+      final ax = points[i].x;
+      final ay = points[i].y;
+      final bx = points[i + 1].x;
+      final by = points[i + 1].y;
+      final abx = bx - ax;
+      final aby = by - ay;
+      final lenSq = abx * abx + aby * aby;
+      final double t = lenSq <= 1e-12
+          ? 0.0
+          : (((point.dx - ax) * abx + (point.dy - ay) * aby) / lenSq)
+              .clamp(0.0, 1.0);
+      final cx = ax + abx * t;
+      final cy = ay + aby * t;
+      final dx = point.dx - cx;
+      final dy = point.dy - cy;
+      if ((dx * dx + dy * dy) <= thresholdSq) {
         return true;
       }
     }

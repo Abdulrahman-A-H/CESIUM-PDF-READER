@@ -172,6 +172,14 @@ class DockedAnnotationToolbar extends ConsumerWidget {
         onBlendModeChanged: notifier.setBlendMode,
         onClose: () => ref.read(openToolPanelProvider.notifier).state = null,
       );
+    } else if (openPanel == AnnotationType.eraser) {
+      optionsPanel = _EraserOptionsPanel(
+        mode: state.eraserMode,
+        size: state.eraserSize,
+        onModeChanged: notifier.setEraserMode,
+        onSizeChanged: notifier.setEraserSize,
+        onClose: () => ref.read(openToolPanelProvider.notifier).state = null,
+      );
     }
 
     final bar = Container(
@@ -235,7 +243,22 @@ class DockedAnnotationToolbar extends ConsumerWidget {
               ),
               const SizedBox(width: 6),
 
-              // 4. أداة التحديد الحر منخفضة الكمون (Zero-Latency Lasso)
+              // 4. أداة الممحاة (Stroke / Pixel Erasing)
+              _ToolBadgeButton(
+                icon: Icons.cleaning_services_rounded,
+                label: 'ممحاة',
+                badgeColor: const Color(0xFFFF7043),
+                subLabel: state.eraserMode == EraserMode.stroke
+                    ? 'STROKE'
+                    : 'PIXEL',
+                isSelected: state.activeTool == AnnotationType.eraser,
+                isPanelOpen: openPanel == AnnotationType.eraser,
+                isAtTop: isAtTop,
+                onTap: () => toggleToolWithPanel(AnnotationType.eraser),
+              ),
+              const SizedBox(width: 6),
+
+              // 5. أداة التحديد الحر منخفضة الكمون (Zero-Latency Lasso)
               AnimatedToolItem(
                 icon: Icons.gesture_rounded,
                 tooltip: 'تحديد حر (Lasso)',
@@ -427,6 +450,194 @@ class _ToolBadgeButton extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// لوحة خيارات الممحاة (الوضع: Stroke / Pixel + المقاس + معاينة حية)
+class _EraserOptionsPanel extends StatelessWidget {
+  final EraserMode mode;
+  final double size;
+  final ValueChanged<EraserMode> onModeChanged;
+  final ValueChanged<double> onSizeChanged;
+  final VoidCallback onClose;
+
+  static const _quickSizes = [10.0, 20.0, 34.0, 50.0];
+  static const _accentColor = Color(0xFFFF7043);
+
+  const _EraserOptionsPanel({
+    required this.mode,
+    required this.size,
+    required this.onModeChanged,
+    required this.onSizeChanged,
+    required this.onClose,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final previewSize = size.clamp(8.0, 26.0).toDouble();
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+      decoration: BoxDecoration(
+        color: const Color(0xFF252525),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: Colors.white.withOpacity(0.12)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.45),
+            blurRadius: 16,
+            offset: const Offset(0, -4),
+          ),
+        ],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                Icons.cleaning_services_rounded,
+                size: 16,
+                color: _accentColor,
+              ),
+              const SizedBox(width: 6),
+              const Text(
+                'إعدادات الممحاة',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+              ),
+              const Spacer(),
+              Container(
+                width: previewSize,
+                height: previewSize,
+                decoration: BoxDecoration(
+                  color: _accentColor.withOpacity(0.18),
+                  shape: BoxShape.circle,
+                  border: Border.all(color: _accentColor, width: 1.5),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                '${size.round()} px',
+                style: const TextStyle(fontSize: 11, color: Colors.white70),
+              ),
+              const SizedBox(width: 4),
+              InkWell(
+                onTap: onClose,
+                borderRadius: BorderRadius.circular(12),
+                child: const Padding(
+                  padding: EdgeInsets.all(4),
+                  child: Icon(Icons.close_rounded, size: 18, color: Colors.white54),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+
+          Row(
+            children: [
+              ChoiceChip(
+                label: Text(
+                  'Stroke (خط كامل)',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                    color: mode == EraserMode.stroke
+                        ? Colors.black
+                        : Colors.white70,
+                  ),
+                ),
+                selected: mode == EraserMode.stroke,
+                selectedColor: _accentColor,
+                backgroundColor: const Color(0xFF333333),
+                visualDensity: VisualDensity.compact,
+                onSelected: (_) => onModeChanged(EraserMode.stroke),
+              ),
+              const SizedBox(width: 8),
+              ChoiceChip(
+                label: Text(
+                  'Pixel (جزئي)',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                    color: mode == EraserMode.pixel
+                        ? Colors.black
+                        : Colors.white70,
+                  ),
+                ),
+                selected: mode == EraserMode.pixel,
+                selectedColor: _accentColor,
+                backgroundColor: const Color(0xFF333333),
+                visualDensity: VisualDensity.compact,
+                onSelected: (_) => onModeChanged(EraserMode.pixel),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+
+          Row(
+            children: [
+              ..._quickSizes.map((sz) {
+                final isSel = (size - sz).abs() < 2.0;
+                final dot = (sz * 0.42).clamp(5.0, 20.0).toDouble();
+                return Padding(
+                  padding: const EdgeInsets.only(left: 6),
+                  child: InkWell(
+                    onTap: () => onSizeChanged(sz),
+                    borderRadius: BorderRadius.circular(8),
+                    child: Container(
+                      width: 32,
+                      height: 32,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: isSel
+                            ? _accentColor.withOpacity(0.22)
+                            : Colors.white.withOpacity(0.06),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: isSel ? _accentColor : Colors.white12,
+                        ),
+                      ),
+                      child: Container(
+                        width: dot,
+                        height: dot,
+                        decoration: BoxDecoration(
+                          color: isSel
+                              ? _accentColor.withOpacity(0.35)
+                              : Colors.transparent,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: isSel ? _accentColor : Colors.white70,
+                            width: 1.4,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              }),
+              Expanded(
+                child: SliderTheme(
+                  data: SliderTheme.of(context).copyWith(
+                    trackHeight: 3,
+                    thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+                  ),
+                  child: Slider(
+                    value: size.clamp(6.0, 64.0).toDouble(),
+                    min: 6.0,
+                    max: 64.0,
+                    activeColor: _accentColor,
+                    inactiveColor: Colors.white24,
+                    onChanged: onSizeChanged,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
