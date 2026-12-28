@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -42,7 +43,7 @@ class PdfViewerScreen extends ConsumerStatefulWidget {
 class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
     with WidgetsBindingObserver {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
-  late final PdfViewerController _pdfController;
+  PdfViewerController _pdfController = PdfViewerController();
   PdfDocument? _document;
   List<PdfOutlineNode> _outline = const [];
   bool _isOutlineLoading = false;
@@ -52,6 +53,8 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
   bool _toolbarAtTop = false;
   bool _textSelectionEnabled = false;
   bool _isExiting = false;
+  Timer? _recordRecentTimer;
+  Timer? _pageTypeTimer;
   late final ValueNotifier<int> _currentPageNotifier;
   final ValueNotifier<PageContentType> _currentPageTypeNotifier =
       ValueNotifier<PageContentType>(PageContentType.scannedRaster);
@@ -63,7 +66,6 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _currentPageNotifier = ValueNotifier<int>(widget.initialPage);
-    _pdfController = PdfViewerController();
 
     Future.microtask(() {
       if (mounted) {
@@ -79,6 +81,8 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _recordRecentTimer?.cancel();
+    _pageTypeTimer?.cancel();
     _currentPageNotifier.dispose();
     _currentPageTypeNotifier.dispose();
     StylusInputFilter.reset();
@@ -234,39 +238,66 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
     }
   }
 
+  void _resetViewerForRecreate() {
+    _recordRecentTimer?.cancel();
+    _pageTypeTimer?.cancel();
+    _pdfController = PdfViewerController();
+    _document = null;
+    _isDocumentLoaded = false;
+  }
+
   void _jumpToOutlineDest(PdfDest dest) {
-    if (!_pdfController.isReady) return;
+    if (!mounted || !_pdfController.isReady) return;
     _pdfController.goToDest(dest);
   }
 
   /// تحديث الصفحة وفحص نوع محتواها تلقائياً (Scanned vs Vector)
-  void _onPageChanged(int? pageNumber) async {
+  void _onPageChanged(int? pageNumber) {
     if (pageNumber != null && pageNumber != _currentPage) {
       _currentPageNotifier.value = pageNumber;
 
-      RecentFilesService.recordFileOpened(
-        filePath: widget.filePath,
-        fileName: widget.fileName,
-        sourceUri: widget.sourceUri,
-        pageNumber: pageNumber,
-        totalPages: _totalPages,
-      );
-
-      if (_document != null && pageNumber >= 1 && pageNumber <= _document!.pages.length) {
-        final page = _document!.pages[pageNumber - 1];
-        final type = await PageTypeDetector.detectPageType(
-          documentPath: widget.filePath,
-          page: page,
+      // تأجيل الكتابة على القرص لتجنب تجميد الواجهة أثناء التمرير السريع
+      _recordRecentTimer?.cancel();
+      _recordRecentTimer = Timer(const Duration(milliseconds: 400), () {
+        if (!mounted) return;
+        RecentFilesService.recordFileOpened(
+          filePath: widget.filePath,
+          fileName: widget.fileName,
+          sourceUri: widget.sourceUri,
+          pageNumber: pageNumber,
+          totalPages: _totalPages,
         );
-        if (mounted && type != _currentPageTypeNotifier.value) {
-          _currentPageTypeNotifier.value = type;
+      });
+
+      // تأجيل فحص نوع الصفحة حتى يستقر التمرير
+      _pageTypeTimer?.cancel();
+      _pageTypeTimer = Timer(const Duration(milliseconds: 150), () async {
+        if (!mounted) return;
+        final doc = _document;
+        if (doc != null && pageNumber >= 1 && pageNumber <= doc.pages.length) {
+          final page = doc.pages[pageNumber - 1];
+          final type = await PageTypeDetector.detectPageType(
+            documentPath: widget.filePath,
+            page: page,
+          );
+          if (mounted && _document == doc && type != _currentPageTypeNotifier.value) {
+            _currentPageTypeNotifier.value = type;
+          }
         }
-      }
+      });
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<int>(
+      annotationProvider.select((s) => s.pdfReloadTrigger),
+      (prev, next) {
+        if (prev != next) {
+          _resetViewerForRecreate();
+        }
+      },
+    );
     final pdfReloadTrigger = ref.watch(
       annotationProvider.select((s) => s.pdfReloadTrigger),
     );
@@ -354,8 +385,10 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
               tooltip: _textSelectionEnabled
                   ? 'إيقاف تحديد النص (لتحسين التمرير والتكبير)'
                   : 'تفعيل تحديد النص',
-              onPressed: () =>
-                  setState(() => _textSelectionEnabled = !_textSelectionEnabled),
+              onPressed: () => setState(() {
+                _textSelectionEnabled = !_textSelectionEnabled;
+                _resetViewerForRecreate();
+              }),
             ),
             if (_isDocumentLoaded)
               IconButton(
@@ -467,10 +500,11 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
                     preset: darkModeState.preset,
                     pageType: pageType,
                   );
-                  if (activeFilter != null) {
-                    return ColorFiltered(colorFilter: activeFilter, child: child);
-                  }
-                  return child!;
+                  return ColorFiltered(
+                    colorFilter: activeFilter ??
+                        const ColorFilter.mode(Colors.transparent, BlendMode.dst),
+                    child: child,
+                  );
                 },
               );
             })(),

@@ -36,10 +36,12 @@ class _OutlineDrawerState extends State<OutlineDrawer> {
   final TextEditingController _searchController = TextEditingController();
   final Set<PdfOutlineNode> _expandedNodes = <PdfOutlineNode>{};
   String _query = '';
+  int _totalCount = 0;
 
   @override
   void initState() {
     super.initState();
+    _totalCount = _countNodes(widget.outline);
     _expandFirstLevelIfSmall();
   }
 
@@ -48,6 +50,7 @@ class _OutlineDrawerState extends State<OutlineDrawer> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.outline != widget.outline) {
       _expandedNodes.clear();
+      _totalCount = _countNodes(widget.outline);
       _expandFirstLevelIfSmall();
     }
   }
@@ -141,14 +144,17 @@ class _OutlineDrawerState extends State<OutlineDrawer> {
       }
       return;
     }
+    final onSelectDest = widget.onSelectDest;
     Navigator.of(context).pop();
-    widget.onSelectDest(dest);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      onSelectDest(dest);
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final drawerWidth = math.min(340.0, MediaQuery.of(context).size.width * 0.86);
-    final totalCount = _countNodes(widget.outline);
+    final totalCount = _totalCount;
     final normalizedQuery = _normalize(_query);
 
     return Drawer(
@@ -423,10 +429,26 @@ class _OutlineDrawerState extends State<OutlineDrawer> {
       );
     }
 
-    // العرض الشجري الهرمي الكامل مع الطي والتوسيع
-    final rows = <Widget>[];
+    // العرض الشجري الهرمي الكامل ببناء كسول (ListView.builder) لتجنب تهنيج الكتب الكبيرة
+    final entries = <({PdfOutlineNode node, int depth})>[];
     void appendNodes(List<PdfOutlineNode> nodes, int depth) {
       for (final node in nodes) {
+        entries.add((node: node, depth: depth));
+        if (node.children.isNotEmpty && _expandedNodes.contains(node)) {
+          appendNodes(node.children, depth + 1);
+        }
+      }
+    }
+
+    appendNodes(widget.outline, 0);
+
+    return ListView.builder(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      itemCount: entries.length,
+      itemBuilder: (context, index) {
+        final entry = entries[index];
+        final node = entry.node;
+        final depth = entry.depth;
         final hasChildren = node.children.isNotEmpty;
         final isExpanded = _expandedNodes.contains(node);
         final pageNum = node.dest?.pageNumber;
@@ -435,92 +457,79 @@ class _OutlineDrawerState extends State<OutlineDrawer> {
             ? '(بدون عنوان)'
             : node.title.trim();
 
-        rows.add(
-          InkWell(
-            onTap: () => _navigateToNode(node),
-            child: Container(
-              color: isCurrent ? AppTheme.accentAmber.withOpacity(0.09) : null,
-              padding: EdgeInsetsDirectional.only(
-                start: 10.0 + (depth.clamp(0, 6) * 16.0),
-                end: 12,
-                top: 9,
-                bottom: 9,
-              ),
-              child: Row(
-                children: [
-                  if (hasChildren)
-                    GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: () {
-                        setState(() {
-                          if (!_expandedNodes.add(node)) {
-                            _expandedNodes.remove(node);
-                          }
-                        });
-                      },
-                      child: Padding(
-                        padding: const EdgeInsets.all(4),
-                        child: Icon(
-                          isExpanded
-                              ? Icons.keyboard_arrow_down_rounded
-                              : Icons.chevron_right_rounded,
-                          size: 20,
-                          color: Colors.white60,
-                        ),
-                      ),
-                    )
-                  else
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                      child: Container(
-                        width: 5,
-                        height: 5,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: isCurrent
-                              ? AppTheme.accentAmber
-                              : Colors.white.withOpacity(0.28),
-                        ),
+        return InkWell(
+          onTap: () => _navigateToNode(node),
+          child: Container(
+            color: isCurrent ? AppTheme.accentAmber.withOpacity(0.09) : null,
+            padding: EdgeInsetsDirectional.only(
+              start: 10.0 + (depth.clamp(0, 6) * 16.0),
+              end: 12,
+              top: 9,
+              bottom: 9,
+            ),
+            child: Row(
+              children: [
+                if (hasChildren)
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      setState(() {
+                        if (!_expandedNodes.add(node)) {
+                          _expandedNodes.remove(node);
+                        }
+                      });
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.all(4),
+                      child: Icon(
+                        isExpanded
+                            ? Icons.keyboard_arrow_down_rounded
+                            : Icons.chevron_right_rounded,
+                        size: 20,
+                        color: Colors.white60,
                       ),
                     ),
-                  const SizedBox(width: 4),
-                  Expanded(
-                    child: Text(
-                      displayTitle,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: depth == 0 ? 14 : 13,
-                        fontWeight: isCurrent
-                            ? FontWeight.bold
-                            : (depth == 0 ? FontWeight.w600 : FontWeight.normal),
+                  )
+                else
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    child: Container(
+                      width: 5,
+                      height: 5,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
                         color: isCurrent
                             ? AppTheme.accentAmber
-                            : (node.dest != null ? Colors.white : Colors.white60),
+                            : Colors.white.withOpacity(0.28),
                       ),
                     ),
                   ),
-                  if (pageNum != null) ...[
-                    const SizedBox(width: 8),
-                    _PageNumberBadge(pageNumber: pageNum, isCurrent: isCurrent),
-                  ],
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Text(
+                    displayTitle,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: depth == 0 ? 14 : 13,
+                      fontWeight: isCurrent
+                          ? FontWeight.bold
+                          : (depth == 0 ? FontWeight.w600 : FontWeight.normal),
+                      color: isCurrent
+                          ? AppTheme.accentAmber
+                          : (node.dest != null ? Colors.white : Colors.white60),
+                    ),
+                  ),
+                ),
+                if (pageNum != null) ...[
+                  const SizedBox(width: 8),
+                  _PageNumberBadge(pageNumber: pageNum, isCurrent: isCurrent),
                 ],
-              ),
+              ],
             ),
           ),
         );
-
-        if (hasChildren && isExpanded) {
-          appendNodes(node.children, depth + 1);
-        }
-      }
-    }
-
-    appendNodes(widget.outline, 0);
-
-    return ListView(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      children: rows,
+      },
     );
   }
 }

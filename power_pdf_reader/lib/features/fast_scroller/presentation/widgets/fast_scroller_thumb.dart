@@ -24,10 +24,24 @@ class _FastScrollerThumbState extends State<FastScrollerThumb> {
   int? _lastDraggedPage;
 
   @override
+  void initState() {
+    super.initState();
+    _syncThumbRatio();
+  }
+
+  void _syncThumbRatio() {
+    if (widget.totalPages > 0) {
+      _thumbPositionRatio =
+          ((widget.currentPage - 1) / (widget.totalPages > 1 ? widget.totalPages - 1 : 1))
+              .clamp(0.0, 1.0);
+    }
+  }
+
+  @override
   void didUpdateWidget(covariant FastScrollerThumb oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!_isDragging && widget.totalPages > 0) {
-      _thumbPositionRatio = (widget.currentPage - 1) / (widget.totalPages > 1 ? widget.totalPages - 1 : 1);
+      _syncThumbRatio();
     }
   }
 
@@ -230,6 +244,7 @@ class _FastScrollerThumbState extends State<FastScrollerThumb> {
       right: 4,
       top: thumbTop,
       child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onVerticalDragStart: (_) {
           _lastDraggedPage = widget.currentPage;
           setState(() => _isDragging = true);
@@ -249,43 +264,50 @@ class _FastScrollerThumbState extends State<FastScrollerThumb> {
           _lastDraggedPage = null;
           setState(() => _isDragging = false);
         },
+        onVerticalDragCancel: () {
+          _lastDraggedPage = null;
+          setState(() => _isDragging = false);
+        },
         onTap: () => _openJumpDialog(context),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            // مؤشر رقم الصفحة المنبثق أثناء السحب
-            if (_isDragging)
+        child: Padding(
+          padding: const EdgeInsets.only(left: 12, top: 10, bottom: 10),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              // مؤشر رقم الصفحة المنبثق أثناء السحب
+              if (_isDragging)
+                Container(
+                  margin: const EdgeInsets.only(right: 8),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: Colors.amber,
+                    borderRadius: BorderRadius.circular(10),
+                    boxShadow: [
+                      BoxShadow(color: Colors.black.withOpacity(0.3), blurRadius: 8),
+                    ],
+                  ),
+                  child: Text(
+                    'ص ${_lastDraggedPage ?? widget.currentPage}',
+                    style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 13),
+                  ),
+                ),
+
+              // المقبض الجانبي الأنيق
               Container(
-                margin: const EdgeInsets.only(right: 8),
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                width: 24,
+                height: 52,
                 decoration: BoxDecoration(
-                  color: Colors.amber,
-                  borderRadius: BorderRadius.circular(10),
+                  color: const Color(0xFF393939).withOpacity(0.9),
+                  borderRadius: const BorderRadius.horizontal(left: Radius.circular(12)),
+                  border: Border.all(color: Colors.white.withOpacity(0.18)),
                   boxShadow: [
-                    BoxShadow(color: Colors.black.withOpacity(0.3), blurRadius: 8),
+                    BoxShadow(color: Colors.black.withOpacity(0.35), blurRadius: 6),
                   ],
                 ),
-                child: Text(
-                  'ص ${widget.currentPage}',
-                  style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 13),
-                ),
+                child: const Icon(Icons.unfold_more_rounded, size: 16, color: Colors.white70),
               ),
-
-            // المقبض الجانبي الأنيق
-            Container(
-              width: 22,
-              height: 48,
-              decoration: BoxDecoration(
-                color: const Color(0xFF393939).withOpacity(0.9),
-                borderRadius: const BorderRadius.horizontal(left: Radius.circular(12)),
-                border: Border.all(color: Colors.white.withOpacity(0.18)),
-                boxShadow: [
-                  BoxShadow(color: Colors.black.withOpacity(0.35), blurRadius: 6),
-                ],
-              ),
-              child: const Icon(Icons.unfold_more_rounded, size: 16, color: Colors.white70),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
