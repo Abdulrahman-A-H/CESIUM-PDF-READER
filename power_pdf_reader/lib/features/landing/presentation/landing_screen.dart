@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:path/path.dart' as p;
 import '../../../core/models/pdf_file_info.dart';
+import '../../../core/services/backup_service.dart';
 import '../../../core/services/intent_handler.dart';
 import '../../../core/services/permission_service.dart';
 import '../../../core/services/recent_files_service.dart';
@@ -101,6 +102,44 @@ class _LandingScreenState extends State<LandingScreen> {
           ),
         );
       }
+    }
+  }
+
+  /// تصدير أهم بيانات وإعدادات التطبيق إلى ملف JSON
+  Future<void> _exportBackup() async {
+    final result = await BackupService.exportToJsonFile();
+    if (!mounted || result.cancelled) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          result.success
+              ? 'تم تصدير الإعدادات والألوان بصيغة JSON بنجاح'
+              : 'تعذر التصدير: ${result.error ?? "خطأ غير معروف"}',
+        ),
+      ),
+    );
+  }
+
+  /// استيراد بيانات وإعدادات التطبيق من ملف JSON محفوظ مسبقاً
+  Future<void> _importBackup() async {
+    final result = await BackupService.importFromJsonFile();
+    if (!mounted || result.cancelled) return;
+
+    if (result.success) {
+      await _checkPermissionsAndLoad();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('تم استيراد الإعدادات والألوان بنجاح (أعد فتح التطبيق لتحديث شريط الأدوات)'),
+        ),
+      );
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('تعذر الاستيراد: ${result.error ?? "خطأ غير معروف"}'),
+        ),
+      );
     }
   }
 
@@ -228,6 +267,39 @@ class _LandingScreenState extends State<LandingScreen> {
           ],
         ),
         actions: [
+          PopupMenuButton<String>(
+            icon: const Icon(Icons.more_vert),
+            tooltip: 'النسخ الاحتياطي',
+            onSelected: (value) {
+              if (value == 'export') {
+                _exportBackup();
+              } else if (value == 'import') {
+                _importBackup();
+              }
+            },
+            itemBuilder: (context) => const [
+              PopupMenuItem(
+                value: 'export',
+                child: Row(
+                  children: [
+                    Icon(Icons.file_upload_outlined, size: 20),
+                    SizedBox(width: 10),
+                    Text('تصدير البيانات (JSON)'),
+                  ],
+                ),
+              ),
+              PopupMenuItem(
+                value: 'import',
+                child: Row(
+                  children: [
+                    Icon(Icons.file_download_outlined, size: 20),
+                    SizedBox(width: 10),
+                    Text('استيراد البيانات (JSON)'),
+                  ],
+                ),
+              ),
+            ],
+          ),
           IconButton(
             icon: const Icon(Icons.refresh),
             tooltip: 'تحديث',
