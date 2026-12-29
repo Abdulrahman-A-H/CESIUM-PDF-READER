@@ -53,6 +53,7 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
   bool _toolbarAtTop = false;
   bool _textSelectionEnabled = false;
   bool _isExiting = false;
+  String? _lastViewerFilePath;
   Timer? _recordRecentTimer;
   Timer? _pageTypeTimer;
   late final ValueNotifier<int> _currentPageNotifier;
@@ -87,6 +88,13 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
     _currentPageTypeNotifier.dispose();
     StylusInputFilter.reset();
     PageTypeDetector.clearCache(widget.filePath);
+    final viewerPath = _lastViewerFilePath;
+    if (viewerPath != null && viewerPath.contains('cesium_view_')) {
+      try {
+        final f = File(viewerPath);
+        if (f.existsSync()) f.deleteSync();
+      } catch (_) {}
+    }
     super.dispose();
   }
 
@@ -298,9 +306,22 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
         }
       },
     );
+    ref.listen<String?>(
+      annotationProvider.select((s) => s.viewerFilePath),
+      (prev, next) {
+        _lastViewerFilePath = next;
+        if (prev != next) {
+          _resetViewerForRecreate();
+        }
+      },
+    );
     final pdfReloadTrigger = ref.watch(
       annotationProvider.select((s) => s.pdfReloadTrigger),
     );
+    final viewerFilePath = ref.watch(
+      annotationProvider.select((s) => s.viewerFilePath),
+    );
+    final activeViewerPath = viewerFilePath ?? widget.filePath;
     final darkModeState = ref.watch(darkModeProvider);
     final file = File(widget.filePath);
 
@@ -443,8 +464,8 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
           children: [
             (() {
               final viewer = PdfViewer.file(
-                widget.filePath,
-                key: ValueKey('pdf_${widget.filePath}_${pdfReloadTrigger}_$_textSelectionEnabled'),
+                activeViewerPath,
+                key: ValueKey('pdf_${activeViewerPath}_${pdfReloadTrigger}_$_textSelectionEnabled'),
                 controller: _pdfController,
                 initialPageNumber: _currentPage > 0 ? _currentPage : widget.initialPage,
                 params: PdfViewerParams(

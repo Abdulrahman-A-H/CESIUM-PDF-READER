@@ -324,6 +324,65 @@ class PdfIncrementalSaver {
     }
   }
 
+  /// إنشاء نسخة عرض مؤقتة للجلسة بدون تعليقات CAESIUM القابلة للتعديل،
+  /// حتى تُرسم كلها في طبقة Flutter Canvas بزمن استجابة صفري وبدون تكرار وهمي أثناء التعديل
+  static Future<String?> createViewerCopyWithoutCesiumIds({
+    required String sourcePath,
+    required Set<String> excludeIds,
+  }) {
+    if (excludeIds.isEmpty) return Future.value(null);
+    final excludeCopy = Set<String>.from(excludeIds);
+    return Isolate.run(
+      () => _createViewerCopyWithoutCesiumIdsSync(
+        sourcePath: sourcePath,
+        excludeIds: excludeCopy,
+      ),
+    );
+  }
+
+  static String? _createViewerCopyWithoutCesiumIdsSync({
+    required String sourcePath,
+    required Set<String> excludeIds,
+  }) {
+    try {
+      final file = File(sourcePath);
+      if (!file.existsSync()) return null;
+
+      final originalBytes = file.readAsBytesSync();
+      final doc = _parsePdf(originalBytes);
+      if (doc == null || doc.isEncrypted) return null;
+
+      final pageObjNums = _resolvePageObjectNumbers(doc, doc.rootObjNum);
+      if (pageObjNums.isEmpty) return null;
+
+      final updateBytes = _buildIncrementalUpdate(
+        doc: doc,
+        pageObjNums: pageObjNums,
+        annotations: const [],
+        inkStrokes: const [],
+        deletedIds: excludeIds,
+      );
+      if (updateBytes == null || updateBytes.isEmpty) return null;
+
+      final outFile = File(
+        '${Directory.systemTemp.path}${Platform.pathSeparator}'
+        'cesium_view_${sourcePath.hashCode.abs()}_${DateTime.now().microsecondsSinceEpoch}.pdf',
+      );
+      final raf = outFile.openSync(mode: FileMode.writeOnly);
+      try {
+        raf.writeFromSync(originalBytes);
+        raf.writeFromSync(updateBytes);
+        raf.flushSync();
+      } finally {
+        raf.closeSync();
+      }
+      return outFile.path;
+    } catch (e) {
+      debugPrint('PdfIncrementalSaver.createViewerCopyWithoutCesiumIds error: $e');
+      return null;
+    }
+  }
+
   /// حفظ الإضافات وضربات القلم داخل ملف الـ PDF الأصلي في Isolate خلفي حتى لا تتجمد الواجهة
   static Future<PdfSaveResult> saveIncrementalAnnotations({
     required String filePath,

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -38,6 +39,7 @@ final openToolPanelProvider = StateProvider<AnnotationType?>((ref) => null);
 /// حالة نظام الإضافات والرسم الحبري الحالي
 class AnnotationState {
   final String? currentFilePath;
+  final String? viewerFilePath;
   final String? sourceUri;
   final bool isReadOnly;
   final AnnotationType? activeTool;
@@ -73,6 +75,7 @@ class AnnotationState {
 
   const AnnotationState({
     this.currentFilePath,
+    this.viewerFilePath,
     this.sourceUri,
     this.isReadOnly = false,
     this.activeTool = AnnotationType.ballpoint,
@@ -121,6 +124,8 @@ class AnnotationState {
   AnnotationState copyWith({
     String? currentFilePath,
     bool clearFilePath = false,
+    String? viewerFilePath,
+    bool clearViewerFilePath = false,
     String? sourceUri,
     bool clearSourceUri = false,
     bool? isReadOnly,
@@ -160,6 +165,9 @@ class AnnotationState {
   }) {
     return AnnotationState(
       currentFilePath: clearFilePath ? null : (currentFilePath ?? this.currentFilePath),
+      viewerFilePath: clearViewerFilePath
+          ? null
+          : (viewerFilePath ?? this.viewerFilePath),
       sourceUri: clearSourceUri ? null : (sourceUri ?? this.sourceUri),
       isReadOnly: isReadOnly ?? this.isReadOnly,
       activeTool: clearActiveTool ? null : (activeTool ?? this.activeTool),
@@ -215,9 +223,19 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
 
   AnnotationNotifier() : super(const AnnotationState());
 
+  void _deleteTempViewerFile(String? path) {
+    if (path == null || path.isEmpty) return;
+    if (!path.contains('cesium_view_')) return;
+    try {
+      final f = File(path);
+      if (f.existsSync()) f.deleteSync();
+    } catch (_) {}
+  }
+
   @override
   void dispose() {
     _draftTimer?.cancel();
+    _deleteTempViewerFile(state.viewerFilePath);
     super.dispose();
   }
 
@@ -263,9 +281,11 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     _draftTimer?.cancel();
     _undoStack.clear();
     _redoStack.clear();
+    _deleteTempViewerFile(state.viewerFilePath);
 
     state = state.copyWith(
       currentFilePath: filePath,
+      clearViewerFilePath: true,
       sourceUri: sourceUri,
       clearSourceUri: sourceUri == null,
       isReadOnly: !isWritable,
@@ -300,6 +320,18 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       ...embedded.inkStrokes.map((s) => s.id),
     };
     final undecodableIds = embedded.allIds.difference(decodedEmbeddedIds);
+    final viewerFilePath = decodedEmbeddedIds.isNotEmpty
+        ? await PdfIncrementalSaver.createViewerCopyWithoutCesiumIds(
+            sourcePath: filePath,
+            excludeIds: decodedEmbeddedIds,
+          )
+        : null;
+
+    if (!mounted || state.currentFilePath != filePath) {
+      _deleteTempViewerFile(viewerFilePath);
+      return;
+    }
+
     final draftDeleted =
         loaded.deletedIds.intersection(embedded.allIds).difference(undecodableIds);
 
@@ -326,6 +358,8 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     }
 
     state = state.copyWith(
+      viewerFilePath: viewerFilePath,
+      clearViewerFilePath: viewerFilePath == null,
       annotations: mergedAnnotations,
       inkStrokes: mergedStrokes,
       embeddedInPdfIds: embedded.allIds,
@@ -546,12 +580,14 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       lastSavedAt: DateTime.now(),
       embeddedInPdfIds: updatedEmbedded,
       pendingDeletedIds: newPendingDeletes,
-      pdfReloadTrigger: deletedSnapshot.isNotEmpty
-          ? state.pdfReloadTrigger + 1
-          : state.pdfReloadTrigger,
+      pdfReloadTrigger:
+          state.viewerFilePath == null && deletedSnapshot.isNotEmpty
+              ? state.pdfReloadTrigger + 1
+              : state.pdfReloadTrigger,
     );
 
-    if (!isReadOnlySnapshot &&
+    if (state.viewerFilePath == null &&
+        !isReadOnlySnapshot &&
         deletedSnapshot.isNotEmpty &&
         newPendingDeletes.any((id) => !deletedSnapshot.contains(id))) {
       unawaited(flushAutoSave(syncToPdf: true));
@@ -948,6 +984,7 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
 
   /// مزامنة فورية بعد انتهاء إيماءة المسح إذا حُذفت أو عُدّلت ضربات مضمّنة في الـ PDF
   void syncPendingDeletesIfNeeded() {
+    if (state.viewerFilePath != null) return;
     if (state.isReadOnly || state.pendingDeletedIds.isEmpty) return;
     unawaited(flushAutoSave(syncToPdf: true));
   }
@@ -981,6 +1018,10 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     Set<String> prevPendingDeleted,
     Set<String> newPendingDeleted,
   ) {
+    if (state.viewerFilePath != null) {
+      _scheduleAutoSave();
+      return;
+    }
     final hasNewEmbeddedDeletion =
         newPendingDeleted.any((id) => !prevPendingDeleted.contains(id));
     if (hasNewEmbeddedDeletion && !state.isReadOnly) {

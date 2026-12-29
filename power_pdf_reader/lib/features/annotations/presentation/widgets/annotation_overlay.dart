@@ -890,6 +890,8 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
           s.annotations,
           s.inkStrokes,
           s.embeddedInPdfIds,
+          s.undecodableEmbeddedIds,
+          s.viewerFilePath,
           s.activeTool,
           s.drawWithFinger,
           s.selectedAnnotationIds,
@@ -905,15 +907,20 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
       _cachedPageSize = widget.pageSizeOnScreen;
     }
 
+    // في وضع نسخة العرض النظيفة تُرسم كل تعليقات Cesium فوق الـ Canvas مباشرةً (0ms)
+    final hiddenInViewerIds = annotState.viewerFilePath != null
+        ? annotState.undecodableEmbeddedIds
+        : annotState.embeddedInPdfIds;
+
     final pageAnnotations = annotState.annotations
         .where((a) =>
             a.pageNumber == widget.pageNumber &&
-            !annotState.embeddedInPdfIds.contains(a.id))
+            !hiddenInViewerIds.contains(a.id))
         .toList();
     final pageInkStrokes = annotState.inkStrokes
         .where((s) =>
             s.pageNumber == widget.pageNumber &&
-            !annotState.embeddedInPdfIds.contains(s.id))
+            !hiddenInViewerIds.contains(s.id))
         .toList();
 
     final hasPageSelection = annotState.isLassoActive &&
