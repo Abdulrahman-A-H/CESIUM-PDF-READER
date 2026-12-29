@@ -228,14 +228,183 @@ class AnnotationState {
 class AnnotationNotifier extends StateNotifier<AnnotationState> {
   static const int _maxHistory = 50;
 
+  static const String _keyActiveTool = 'cesium_tool_settings_v1_active_tool';
+  static const String _keyLastStylusTool = 'cesium_tool_settings_v1_last_stylus_tool';
+  static const String _keyPenColor = 'cesium_tool_settings_v1_pen_color';
+  static const String _keyPenThickness = 'cesium_tool_settings_v1_pen_thickness';
+  static const String _keyPenLineStyle = 'cesium_tool_settings_v1_pen_line_style';
+  static const String _keyPenDashLength = 'cesium_tool_settings_v1_pen_dash_length';
+  static const String _keyPenDashGap = 'cesium_tool_settings_v1_pen_dash_gap';
+  static const String _keyHighlighterColor = 'cesium_tool_settings_v1_highlighter_color';
+  static const String _keyHighlighterOpacity = 'cesium_tool_settings_v1_highlighter_opacity';
+  static const String _keyBlendMode = 'cesium_tool_settings_v1_blend_mode';
+  static const String _keyStrokeSizeMultiplier = 'cesium_tool_settings_v1_stroke_size_multiplier';
+  static const String _keyEraserMode = 'cesium_tool_settings_v1_eraser_mode';
+  static const String _keyEraserSize = 'cesium_tool_settings_v1_eraser_size';
+  static const String _keyDrawWithFinger = 'cesium_tool_settings_v1_draw_with_finger';
+
   Timer? _draftTimer;
   Future<PdfSaveResult> _saveQueue = Future.value(PdfSaveResult.ok(modifiedFile: false));
 
   final List<_HistorySnapshot> _undoStack = [];
   final List<_HistorySnapshot> _redoStack = [];
+  final Set<String> _sessionModifiedSettingKeys = {};
   int _idSeed = 0;
 
-  AnnotationNotifier() : super(const AnnotationState());
+  AnnotationNotifier() : super(const AnnotationState()) {
+    _loadToolSettings();
+  }
+
+  static T? _enumByName<T extends Enum>(List<T> values, String? name) {
+    if (name == null) return null;
+    for (final v in values) {
+      if (v.name == name) return v;
+    }
+    return null;
+  }
+
+  static BrushType _brushForTool(AnnotationType? tool) {
+    if (tool == AnnotationType.fountainPen) return BrushType.fountainPen;
+    if (tool == AnnotationType.pencil) return BrushType.pencil;
+    if (tool == AnnotationType.chiselHighlighter) return BrushType.chiselHighlighter;
+    if (tool == AnnotationType.eraser) return BrushType.eraser;
+    return BrushType.ballpoint;
+  }
+
+  Future<void> _loadToolSettings() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!mounted) return;
+
+      final modified = _sessionModifiedSettingKeys;
+
+      final rawActiveTool = prefs.getString(_keyActiveTool);
+      AnnotationType? activeTool = state.activeTool;
+      bool clearActiveTool = false;
+      if (!modified.contains(_keyActiveTool) && rawActiveTool != null) {
+        if (rawActiveTool.isEmpty) {
+          activeTool = null;
+          clearActiveTool = true;
+        } else {
+          final parsed = _enumByName(AnnotationType.values, rawActiveTool);
+          if (parsed != null) activeTool = parsed;
+        }
+      }
+
+      final lastStylusTool = modified.contains(_keyLastStylusTool)
+          ? state.lastStylusTool
+          : (_enumByName(
+                  AnnotationType.values, prefs.getString(_keyLastStylusTool)) ??
+              state.lastStylusTool);
+
+      final penColorInt = prefs.getInt(_keyPenColor);
+      final penColor = modified.contains(_keyPenColor) || penColorInt == null
+          ? state.penColor
+          : Color(penColorInt);
+
+      final savedPenThickness = prefs.getDouble(_keyPenThickness);
+      final penThickness =
+          modified.contains(_keyPenThickness) || savedPenThickness == null
+              ? state.penThickness
+              : savedPenThickness.clamp(0.8, 14.0).toDouble();
+
+      final penLineStyle = modified.contains(_keyPenLineStyle)
+          ? state.penLineStyle
+          : (_enumByName(
+                  StrokeLineStyle.values, prefs.getString(_keyPenLineStyle)) ??
+              state.penLineStyle);
+
+      final savedDashLength = prefs.getDouble(_keyPenDashLength);
+      final penDashLength =
+          modified.contains(_keyPenDashLength) || savedDashLength == null
+              ? state.penDashLength
+              : savedDashLength.clamp(2.0, 28.0).toDouble();
+
+      final savedDashGap = prefs.getDouble(_keyPenDashGap);
+      final penDashGap =
+          modified.contains(_keyPenDashGap) || savedDashGap == null
+              ? state.penDashGap
+              : savedDashGap.clamp(2.0, 24.0).toDouble();
+
+      final highlighterColorInt = prefs.getInt(_keyHighlighterColor);
+      final highlighterColor =
+          modified.contains(_keyHighlighterColor) || highlighterColorInt == null
+              ? state.highlighterColor
+              : Color(highlighterColorInt);
+
+      final savedHighlighterOpacity = prefs.getDouble(_keyHighlighterOpacity);
+      final highlighterOpacity = modified.contains(_keyHighlighterOpacity) ||
+              savedHighlighterOpacity == null
+          ? state.highlighterOpacity
+          : savedHighlighterOpacity.clamp(0.15, 1.0).toDouble();
+
+      final activeBlendMode = modified.contains(_keyBlendMode)
+          ? state.activeBlendMode
+          : (_enumByName(
+                  AnnotationBlendMode.values, prefs.getString(_keyBlendMode)) ??
+              state.activeBlendMode);
+
+      final savedMultiplier = prefs.getDouble(_keyStrokeSizeMultiplier);
+      final strokeSizeMultiplier = modified.contains(_keyStrokeSizeMultiplier) ||
+              savedMultiplier == null
+          ? state.strokeSizeMultiplier
+          : savedMultiplier.clamp(0.2, 5.0).toDouble();
+
+      final eraserMode = modified.contains(_keyEraserMode)
+          ? state.eraserMode
+          : (_enumByName(EraserMode.values, prefs.getString(_keyEraserMode)) ??
+              state.eraserMode);
+
+      final savedEraserSize = prefs.getDouble(_keyEraserSize);
+      final eraserSize =
+          modified.contains(_keyEraserSize) || savedEraserSize == null
+              ? state.eraserSize
+              : savedEraserSize.clamp(6.0, 64.0).toDouble();
+
+      final savedDrawWithFinger = prefs.getBool(_keyDrawWithFinger);
+      final drawWithFinger =
+          modified.contains(_keyDrawWithFinger) || savedDrawWithFinger == null
+              ? state.drawWithFinger
+              : savedDrawWithFinger;
+
+      final isHighlighterTool = activeTool == AnnotationType.highlightRect ||
+          activeTool == AnnotationType.boxShape;
+
+      state = state.copyWith(
+        activeTool: activeTool,
+        clearActiveTool: clearActiveTool,
+        lastStylusTool: lastStylusTool,
+        activeBrush: activeTool == null || activeTool == AnnotationType.lasso || isHighlighterTool
+            ? state.activeBrush
+            : _brushForTool(activeTool),
+        penColor: penColor,
+        penThickness: penThickness,
+        penLineStyle: penLineStyle,
+        penDashLength: penDashLength,
+        penDashGap: penDashGap,
+        highlighterColor: highlighterColor,
+        highlighterOpacity: highlighterOpacity,
+        activeColor: isHighlighterTool ? highlighterColor : penColor,
+        activeOpacity: isHighlighterTool ? highlighterOpacity : 1.0,
+        activeBlendMode: activeBlendMode,
+        strokeSizeMultiplier: strokeSizeMultiplier,
+        eraserMode: eraserMode,
+        eraserSize: eraserSize,
+        drawWithFinger: drawWithFinger,
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _saveSetting(
+    String key,
+    Future<bool> Function(SharedPreferences prefs) write,
+  ) async {
+    _sessionModifiedSettingKeys.add(key);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await write(prefs);
+    } catch (_) {}
+  }
 
   void _deleteTempViewerFile(String? path) {
     if (path == null || path.isEmpty) return;
@@ -660,6 +829,7 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
   void selectTool(AnnotationType? tool) {
     if (tool == null) {
       state = state.copyWith(clearActiveTool: true, clearSelection: true);
+      unawaited(_saveSetting(_keyActiveTool, (p) => p.setString(_keyActiveTool, '')));
       return;
     }
 
@@ -668,6 +838,8 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
         activeTool: AnnotationType.lasso,
         lastStylusTool: AnnotationType.lasso,
       );
+      unawaited(_saveSetting(_keyActiveTool, (p) => p.setString(_keyActiveTool, tool.name)));
+      unawaited(_saveSetting(_keyLastStylusTool, (p) => p.setString(_keyLastStylusTool, tool.name)));
       return;
     }
 
@@ -679,14 +851,12 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
         activeOpacity: state.highlighterOpacity,
         clearSelection: true,
       );
+      unawaited(_saveSetting(_keyActiveTool, (p) => p.setString(_keyActiveTool, tool.name)));
+      unawaited(_saveSetting(_keyLastStylusTool, (p) => p.setString(_keyLastStylusTool, tool.name)));
       return;
     }
 
-    BrushType brush = BrushType.ballpoint;
-    if (tool == AnnotationType.fountainPen) brush = BrushType.fountainPen;
-    if (tool == AnnotationType.pencil) brush = BrushType.pencil;
-    if (tool == AnnotationType.chiselHighlighter) brush = BrushType.chiselHighlighter;
-    if (tool == AnnotationType.eraser) brush = BrushType.eraser;
+    final brush = _brushForTool(tool);
 
     state = state.copyWith(
       activeTool: tool,
@@ -696,6 +866,8 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       activeOpacity: 1.0,
       clearSelection: true,
     );
+    unawaited(_saveSetting(_keyActiveTool, (p) => p.setString(_keyActiveTool, tool.name)));
+    unawaited(_saveSetting(_keyLastStylusTool, (p) => p.setString(_keyLastStylusTool, tool.name)));
   }
 
   /// تفعيل آخر أداة قلم تلقائياً عند لمس الشاشة بالستايلس أثناء وضع التصفح
@@ -707,9 +879,9 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
   void setColor(Color color) {
     if (state.activeTool == AnnotationType.highlightRect ||
         state.activeTool == AnnotationType.boxShape) {
-      state = state.copyWith(highlighterColor: color, activeColor: color);
+      setHighlighterColor(color);
     } else {
-      state = state.copyWith(penColor: color, activeColor: color);
+      setPenColor(color);
     }
   }
 
@@ -718,22 +890,30 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       penColor: color,
       activeColor: state.isInkDrawingActive ? color : state.activeColor,
     );
+    unawaited(_saveSetting(_keyPenColor, (p) => p.setInt(_keyPenColor, color.value)));
   }
 
   void setPenThickness(double thickness) {
-    state = state.copyWith(penThickness: thickness.clamp(0.8, 14.0).toDouble());
+    final clamped = thickness.clamp(0.8, 14.0).toDouble();
+    state = state.copyWith(penThickness: clamped);
+    unawaited(_saveSetting(_keyPenThickness, (p) => p.setDouble(_keyPenThickness, clamped)));
   }
 
   void setPenLineStyle(StrokeLineStyle style) {
     state = state.copyWith(penLineStyle: style);
+    unawaited(_saveSetting(_keyPenLineStyle, (p) => p.setString(_keyPenLineStyle, style.name)));
   }
 
   void setPenDashLength(double length) {
-    state = state.copyWith(penDashLength: length.clamp(2.0, 28.0).toDouble());
+    final clamped = length.clamp(2.0, 28.0).toDouble();
+    state = state.copyWith(penDashLength: clamped);
+    unawaited(_saveSetting(_keyPenDashLength, (p) => p.setDouble(_keyPenDashLength, clamped)));
   }
 
   void setPenDashGap(double gap) {
-    state = state.copyWith(penDashGap: gap.clamp(2.0, 24.0).toDouble());
+    final clamped = gap.clamp(2.0, 24.0).toDouble();
+    state = state.copyWith(penDashGap: clamped);
+    unawaited(_saveSetting(_keyPenDashGap, (p) => p.setDouble(_keyPenDashGap, clamped)));
   }
 
   void setHighlighterColor(Color color) {
@@ -741,6 +921,7 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       highlighterColor: color,
       activeColor: !state.isInkDrawingActive ? color : state.activeColor,
     );
+    unawaited(_saveSetting(_keyHighlighterColor, (p) => p.setInt(_keyHighlighterColor, color.value)));
   }
 
   void setHighlighterOpacity(double opacity) {
@@ -749,10 +930,12 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       highlighterOpacity: clamped,
       activeOpacity: !state.isInkDrawingActive ? clamped : state.activeOpacity,
     );
+    unawaited(_saveSetting(_keyHighlighterOpacity, (p) => p.setDouble(_keyHighlighterOpacity, clamped)));
   }
 
   void setBlendMode(AnnotationBlendMode blendMode) {
     state = state.copyWith(activeBlendMode: blendMode);
+    unawaited(_saveSetting(_keyBlendMode, (p) => p.setString(_keyBlendMode, blendMode.name)));
   }
 
   void setOpacity(double opacity) {
@@ -761,18 +944,24 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
 
   void setStrokeSizeMultiplier(double multiplier) {
     state = state.copyWith(strokeSizeMultiplier: multiplier);
+    unawaited(_saveSetting(_keyStrokeSizeMultiplier, (p) => p.setDouble(_keyStrokeSizeMultiplier, multiplier)));
   }
 
   void setEraserMode(EraserMode mode) {
     state = state.copyWith(eraserMode: mode);
+    unawaited(_saveSetting(_keyEraserMode, (p) => p.setString(_keyEraserMode, mode.name)));
   }
 
   void setEraserSize(double size) {
-    state = state.copyWith(eraserSize: size.clamp(6.0, 64.0).toDouble());
+    final clamped = size.clamp(6.0, 64.0).toDouble();
+    state = state.copyWith(eraserSize: clamped);
+    unawaited(_saveSetting(_keyEraserSize, (p) => p.setDouble(_keyEraserSize, clamped)));
   }
 
   void toggleFingerDrawing() {
-    state = state.copyWith(drawWithFinger: !state.drawWithFinger);
+    final next = !state.drawWithFinger;
+    state = state.copyWith(drawWithFinger: next);
+    unawaited(_saveSetting(_keyDrawWithFinger, (p) => p.setBool(_keyDrawWithFinger, next)));
   }
 
   void addAnnotation(PdfAnnotation annotation) {
