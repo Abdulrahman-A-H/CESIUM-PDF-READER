@@ -14,6 +14,7 @@ class BackupService {
   static const String _keyQuickHighlighterColors =
       'quick_access_highlighter_colors_v1';
   static const String _keyRecentColors = 'cesium_recent_colors_v1';
+  static const String keyAnnotationAuthor = 'annotation_author_v1';
 
   static const int _backupVersion = 1;
   static const String _appIdentifier = 'CAESIUM PDF Reader';
@@ -25,6 +26,7 @@ class BackupService {
     final penColors = prefs.getStringList(_keyQuickPenColors);
     final highlighterColors = prefs.getStringList(_keyQuickHighlighterColors);
     final recentColors = prefs.getStringList(_keyRecentColors);
+    final annotationAuthor = prefs.getString(keyAnnotationAuthor);
     final rawRecentFiles = prefs.getStringList(_keyRecentFiles) ?? const [];
 
     final recentFiles = <Map<String, dynamic>>[];
@@ -51,6 +53,8 @@ class BackupService {
       'exportedAt': DateTime.now().toIso8601String(),
       if (quickAccessColors.isNotEmpty) 'quickAccessColors': quickAccessColors,
       if (recentColors != null) 'recentColors': recentColors,
+      if (annotationAuthor != null && annotationAuthor.isNotEmpty)
+        'annotationAuthor': annotationAuthor,
       'recentFiles': recentFiles,
     };
   }
@@ -127,6 +131,12 @@ class BackupService {
       final recentColors = _sanitizeHexList(decoded['recentColors']);
       if (recentColors != null) {
         await prefs.setStringList(_keyRecentColors, recentColors);
+        restoredSections++;
+      }
+
+      final rawAuthor = decoded['annotationAuthor'];
+      if (rawAuthor is String && rawAuthor.trim().isNotEmpty) {
+        await prefs.setString(keyAnnotationAuthor, rawAuthor.trim());
         restoredSections++;
       }
 

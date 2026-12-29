@@ -3,6 +3,8 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../../../../core/services/backup_service.dart';
 import '../../../../core/services/intent_handler.dart';
 import '../../../../core/utils/coordinate_converter.dart';
 import '../../data/annotation_storage_service.dart';
@@ -414,6 +416,15 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     }
   }
 
+  Future<String> _loadAnnotationAuthor() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return (prefs.getString(BackupService.keyAnnotationAuthor) ?? '').trim();
+    } catch (_) {
+      return '';
+    }
+  }
+
   /// تنفيذ الحفظ التسلسلي الآمن في ملف الـ PDF الفعلي (عند الخروج / الخلفية / الحفظ اليدوي)
   Future<PdfSaveResult> flushAutoSave({bool syncToPdf = true}) {
     _draftTimer?.cancel();
@@ -495,11 +506,13 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       return PdfSaveResult.failure(PdfSaveErrorCode.readOnlyOrPermissionDenied, msg);
     }
 
+    final author = await _loadAnnotationAuthor();
     final pdfResult = await PdfIncrementalSaver.saveIncrementalAnnotations(
       filePath: path,
       newAnnotations: annotationsSnapshot,
       newInkStrokes: strokesSnapshot,
       deletedIds: deletedSnapshot,
+      author: author,
     );
 
     if (!pdfResult.success) {
@@ -612,11 +625,13 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       deletedIds: deletedSnapshot,
     );
 
+    final author = await _loadAnnotationAuthor();
     final pdfResult = await PdfIncrementalSaver.saveIncrementalAnnotations(
       filePath: path,
       newAnnotations: annotationsSnapshot,
       newInkStrokes: strokesSnapshot,
       deletedIds: deletedSnapshot,
+      author: author,
     );
     if (!pdfResult.success) return null;
 

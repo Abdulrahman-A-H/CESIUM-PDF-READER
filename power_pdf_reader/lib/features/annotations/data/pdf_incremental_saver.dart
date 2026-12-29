@@ -389,16 +389,19 @@ class PdfIncrementalSaver {
     required List<PdfAnnotation> newAnnotations,
     List<InkStroke> newInkStrokes = const [],
     Set<String> deletedIds = const {},
+    String author = '',
   }) {
     final annotsCopy = List<PdfAnnotation>.from(newAnnotations, growable: false);
     final strokesCopy = List<InkStroke>.from(newInkStrokes, growable: false);
     final deletedCopy = Set<String>.from(deletedIds);
+    final trimmedAuthor = author.trim();
     return Isolate.run(
       () => _saveIncrementalAnnotationsSync(
         filePath: filePath,
         newAnnotations: annotsCopy,
         newInkStrokes: strokesCopy,
         deletedIds: deletedCopy,
+        author: trimmedAuthor,
       ),
     );
   }
@@ -408,6 +411,7 @@ class PdfIncrementalSaver {
     required List<PdfAnnotation> newAnnotations,
     required List<InkStroke> newInkStrokes,
     required Set<String> deletedIds,
+    required String author,
   }) {
     final file = File(filePath);
     if (!file.existsSync()) {
@@ -456,6 +460,7 @@ class PdfIncrementalSaver {
       annotations: newAnnotations,
       inkStrokes: newInkStrokes,
       deletedIds: deletedIds,
+      author: author,
     );
 
     if (updateBytes == null) {
@@ -1029,13 +1034,58 @@ class PdfIncrementalSaver {
   // بناء التحديث التراكمي (Objects + Appearance Streams + XRef/XRefStm)
   // ---------------------------------------------------------------------------
 
+  /// تنسيق التاريخ وفق معيار ISO 32000-1 باستخدام التوقيت المحلي للجهاز وفرق التوقيت الفعلي
+  static String _formatPdfDate(DateTime dateTime) {
+    final local = dateTime.toLocal();
+    String two(int v) => v.toString().padLeft(2, '0');
+    final y = local.year.toString().padLeft(4, '0');
+    final mo = two(local.month);
+    final d = two(local.day);
+    final h = two(local.hour);
+    final mi = two(local.minute);
+    final s = two(local.second);
+
+    final offset = local.timeZoneOffset;
+    if (offset.inMinutes == 0) {
+      return 'D:$y$mo$d$h$mi${s}Z';
+    }
+    final sign = offset.isNegative ? '-' : '+';
+    final totalMinutes = offset.inMinutes.abs();
+    final offH = two(totalMinutes ~/ 60);
+    final offM = two(totalMinutes % 60);
+    return "D:$y$mo$d$h$mi$s$sign$offH'$offM'";
+  }
+
+  /// ترميز نص PDF (يدعم الأسماء الإنجليزية بـ ASCII والعربية بـ UTF-16BE مع BOM)
+  static String _encodePdfTextString(String value) {
+    final isAscii = value.codeUnits.every((u) => u >= 0x20 && u <= 0x7E);
+    if (isAscii) {
+      final escaped = value
+          .replaceAll(r'\', r'\\')
+          .replaceAll('(', r'\(')
+          .replaceAll(')', r'\)');
+      return '($escaped)';
+    }
+    final buf = StringBuffer('<FEFF');
+    for (final unit in value.codeUnits) {
+      buf.write(unit.toRadixString(16).toUpperCase().padLeft(4, '0'));
+    }
+    buf.write('>');
+    return buf.toString();
+  }
+
   static Uint8List? _buildIncrementalUpdate({
     required _ParsedPdfDocument doc,
     required List<int> pageObjNums,
     required List<PdfAnnotation> annotations,
     required List<InkStroke> inkStrokes,
     required Set<String> deletedIds,
+    String author = '',
   }) {
+    final nowPdfDate = _formatPdfDate(DateTime.now());
+    final authorLine = author.trim().isNotEmpty
+        ? '  /T ${_encodePdfTextString(author.trim())}\n'
+        : '';
     final Map<int, List<PdfAnnotation>> annotsByPage = {};
     for (final a in annotations) {
       if (a.pageNumber >= 1 && a.pageNumber <= pageObjNums.length) {
@@ -1162,6 +1212,10 @@ endobj
           't': annot.createdAt.millisecondsSinceEpoch,
         });
 
+        final createdDate = annot.createdAt.millisecondsSinceEpoch > 0
+            ? _formatPdfDate(annot.createdAt)
+            : nowPdfDate;
+
         updatedEntries[annotObjNum] = doc.bytes.length + builder.length;
         writeAscii('''$annotObjNum 0 obj
 <<
@@ -1169,6 +1223,8 @@ endobj
   /Subtype /Square
   /NM (cesium_${annot.id})
   /CesiumMeta ($metaEncoded)
+$authorLine  /CreationDate ($createdDate)
+  /M ($nowPdfDate)
   /P $pageObjNum 0 R
   /Rect [$rectStr]
   /C [$r $g $b]
@@ -1280,6 +1336,8 @@ endobj
   /Subtype /Ink
   /NM (cesium_${stroke.id})
   /CesiumMeta ($metaEncoded)
+$authorLine  /CreationDate ($nowPdfDate)
+  /M ($nowPdfDate)
   /P $pageObjNum 0 R
   /Rect [$rectStr]
   /InkList [ [ $inkPointsStr ] ]

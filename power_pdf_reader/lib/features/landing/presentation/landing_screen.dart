@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:intl/intl.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:path/path.dart' as p;
 import '../../../core/models/pdf_file_info.dart';
 import '../../../core/services/backup_service.dart';
@@ -103,6 +104,59 @@ class _LandingScreenState extends State<LandingScreen> {
         );
       }
     }
+  }
+
+  /// فتح نافذة تعديل اسم المؤلف (Author) المحفوظ داخل تعليقات الـ PDF
+  Future<void> _editAnnotationAuthor() async {
+    final prefs = await SharedPreferences.getInstance();
+    final current = prefs.getString(BackupService.keyAnnotationAuthor) ?? '';
+    if (!mounted) return;
+
+    final controller = TextEditingController(text: current);
+    final saved = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('اسم المؤلف (Author)'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          textCapitalization: TextCapitalization.words,
+          decoration: const InputDecoration(
+            hintText: 'مثال: Abdulrahman',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('إلغاء'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.of(ctx).pop(controller.text.trim()),
+            child: const Text('حفظ'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+
+    if (saved == null) return;
+    if (saved.isEmpty) {
+      await prefs.remove(BackupService.keyAnnotationAuthor);
+    } else {
+      await prefs.setString(BackupService.keyAnnotationAuthor, saved);
+    }
+
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          saved.isEmpty
+              ? 'تم مسح اسم المؤلف الافتراضي'
+              : 'تم حفظ اسم المؤلف: $saved',
+        ),
+      ),
+    );
   }
 
   /// تصدير أهم بيانات وإعدادات التطبيق إلى ملف JSON
@@ -269,15 +323,27 @@ class _LandingScreenState extends State<LandingScreen> {
         actions: [
           PopupMenuButton<String>(
             icon: const Icon(Icons.more_vert),
-            tooltip: 'النسخ الاحتياطي',
+            tooltip: 'الإعدادات والنسخ الاحتياطي',
             onSelected: (value) {
-              if (value == 'export') {
+              if (value == 'author') {
+                _editAnnotationAuthor();
+              } else if (value == 'export') {
                 _exportBackup();
               } else if (value == 'import') {
                 _importBackup();
               }
             },
             itemBuilder: (context) => const [
+              PopupMenuItem(
+                value: 'author',
+                child: Row(
+                  children: [
+                    Icon(Icons.person_outline_rounded, size: 20),
+                    SizedBox(width: 10),
+                    Text('اسم المؤلف (Author)'),
+                  ],
+                ),
+              ),
               PopupMenuItem(
                 value: 'export',
                 child: Row(
