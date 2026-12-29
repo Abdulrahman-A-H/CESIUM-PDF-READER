@@ -1115,8 +1115,6 @@ class _PenOptionsPanel extends ConsumerWidget {
                       lineStyle: lineStyle,
                       dashLength: dashLength,
                       dashGap: dashGap,
-                      arrowStart: arrowStart,
-                      arrowEnd: arrowEnd,
                     ),
                   ),
                 ),
