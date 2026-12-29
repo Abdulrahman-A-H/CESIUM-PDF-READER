@@ -13,6 +13,8 @@ import '../../../palette/presentation/widgets/advanced_color_picker_sheet.dart';
 
 enum _LiveMode { none, ink, rect, lasso, dragSelection, resizeSelection, eraser }
 
+enum _ResizeHandleType { corner, horizontal, vertical }
+
 class _SelectedRectDrawable {
   final Rect rect;
   final Color color;
@@ -74,7 +76,9 @@ class _LiveDrawNotifier extends ChangeNotifier {
   // لتحريك وتغيير حجم العناصر المحددة بدون إعادة بناء الويدجت
   Offset dragOffset = Offset.zero;
   Offset? resizeAnchor;
-  double resizeScale = 1.0;
+  double resizeScaleX = 1.0;
+  double resizeScaleY = 1.0;
+  bool allowFreeResize = false;
   Rect? selectionBox;
   List<_SelectedRectDrawable> selectedRects = const [];
   List<_SelectedStrokeDrawable> selectedStrokes = const [];
@@ -96,7 +100,8 @@ class _LiveDrawNotifier extends ChangeNotifier {
     eraserPos = null;
     dragOffset = Offset.zero;
     resizeAnchor = null;
-    resizeScale = 1.0;
+    resizeScaleX = 1.0;
+    resizeScaleY = 1.0;
     notifyListeners();
   }
 
@@ -133,6 +138,7 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
   Offset? _dragStartScreen;
   Offset? _resizeAnchorScreen;
   Offset? _resizeInitialVec;
+  _ResizeHandleType _resizeHandleType = _ResizeHandleType.corner;
   int? _activePointerId;
   bool _erasedDuringGesture = false;
   bool _pushedEraseHistory = false;
@@ -312,6 +318,7 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
 
     _liveNotifier
       ..selectionBox = box
+      ..allowFreeResize = selAnnots.isNotEmpty && selStrokes.isEmpty
       ..selectedRects = rectDrawables
       ..selectedStrokes = strokeDrawables;
   }
@@ -355,14 +362,20 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
       if (state.hasSelection &&
           state.selectedPageNumber == widget.pageNumber &&
           selBox != null) {
-        final resizeHit = _hitTestResizeCorner(selBox, localPos);
+        final resizeHit = _hitTestResizeHandle(
+          selBox,
+          localPos,
+          allowFreeResize: _liveNotifier.allowFreeResize,
+        );
         if (resizeHit != null) {
-          _resizeAnchorScreen = resizeHit.$1;
-          _resizeInitialVec = resizeHit.$2 - resizeHit.$1;
+          _resizeAnchorScreen = resizeHit.anchor;
+          _resizeInitialVec = resizeHit.handle - resizeHit.anchor;
+          _resizeHandleType = resizeHit.type;
           _liveNotifier
             ..mode = _LiveMode.resizeSelection
-            ..resizeAnchor = resizeHit.$1
-            ..resizeScale = 1.0;
+            ..resizeAnchor = resizeHit.anchor
+            ..resizeScaleX = 1.0
+            ..resizeScaleY = 1.0;
           _liveNotifier.notify();
           return;
         }
@@ -456,12 +469,53 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
     if (_liveNotifier.mode == _LiveMode.resizeSelection &&
         _resizeAnchorScreen != null &&
         _resizeInitialVec != null) {
-      final len0 = _resizeInitialVec!.distance;
+      final anchor = _resizeAnchorScreen!;
+      final initVec = _resizeInitialVec!;
+
+      if (_resizeHandleType == _ResizeHandleType.horizontal) {
+        if (initVec.dx.abs() > 1e-3) {
+          _liveNotifier
+            ..resizeScaleX = ((localPos.dx - anchor.dx) / initVec.dx).clamp(0.1, 10.0)
+            ..resizeScaleY = 1.0;
+          _liveNotifier.notify();
+        }
+        return;
+      }
+
+      if (_resizeHandleType == _ResizeHandleType.vertical) {
+        if (initVec.dy.abs() > 1e-3) {
+          _liveNotifier
+            ..resizeScaleX = 1.0
+            ..resizeScaleY = ((localPos.dy - anchor.dy) / initVec.dy).clamp(0.1, 10.0);
+          _liveNotifier.notify();
+        }
+        return;
+      }
+
+      if (_liveNotifier.allowFreeResize) {
+        final sx = initVec.dx.abs() > 1e-3
+            ? ((localPos.dx - anchor.dx) / initVec.dx).clamp(0.1, 10.0)
+            : 1.0;
+        final sy = initVec.dy.abs() > 1e-3
+            ? ((localPos.dy - anchor.dy) / initVec.dy).clamp(0.1, 10.0)
+            : 1.0;
+        _liveNotifier
+          ..resizeScaleX = sx
+          ..resizeScaleY = sy;
+        _liveNotifier.notify();
+        return;
+      }
+
+      // تحديد حر (Ink): تغيير أبعاد متناسب دائماً
+      final len0 = initVec.distance;
       if (len0 > 1e-3) {
-        final dir = _resizeInitialVec! / len0;
-        final curVec = localPos - _resizeAnchorScreen!;
+        final dir = initVec / len0;
+        final curVec = localPos - anchor;
         final proj = curVec.dx * dir.dx + curVec.dy * dir.dy;
-        _liveNotifier.resizeScale = (proj / len0).clamp(0.15, 8.0);
+        final s = (proj / len0).clamp(0.15, 8.0);
+        _liveNotifier
+          ..resizeScaleX = s
+          ..resizeScaleY = s;
         _liveNotifier.notify();
       }
       return;
@@ -561,13 +615,16 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
 
     if (_liveNotifier.mode == _LiveMode.resizeSelection) {
       final anchorScreen = _resizeAnchorScreen;
-      final finalScale = _liveNotifier.resizeScale;
+      final finalScaleX = _liveNotifier.resizeScaleX;
+      final finalScaleY = _liveNotifier.resizeScaleY;
       _resizeAnchorScreen = null;
       _resizeInitialVec = null;
+      _resizeHandleType = _ResizeHandleType.corner;
       _liveNotifier.resetTransient();
 
       if (anchorScreen != null &&
-          (finalScale - 1.0).abs() >= 0.005 &&
+          ((finalScaleX - 1.0).abs() >= 0.005 ||
+              (finalScaleY - 1.0).abs() >= 0.005) &&
           widget.pageSizeOnScreen.width > 0 &&
           widget.pageSizeOnScreen.height > 0) {
         final anchorPdf = CoordinateConverter.screenToPdfPoint(
@@ -577,7 +634,8 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
         );
         ref.read(annotationProvider.notifier).scaleSelection(
               anchorPdf: anchorPdf,
-              scale: finalScale,
+              scaleX: finalScaleX,
+              scaleY: finalScaleY,
             );
         widget.onAnnotationCommitted?.call();
       }
@@ -818,21 +876,31 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
     return inside;
   }
 
-  (Offset anchor, Offset corner)? _hitTestResizeCorner(Rect box, Offset pos) {
+  ({Offset anchor, Offset handle, _ResizeHandleType type})? _hitTestResizeHandle(
+    Rect box,
+    Offset pos, {
+    required bool allowFreeResize,
+  }) {
     const hitRadius = 18.0;
-    final pairs = <(Offset, Offset)>[
-      (box.bottomRight, box.topLeft),
-      (box.bottomLeft, box.topRight),
-      (box.topRight, box.bottomLeft),
-      (box.topLeft, box.bottomRight),
+    final candidates = <({Offset anchor, Offset handle, _ResizeHandleType type})>[
+      (anchor: box.bottomRight, handle: box.topLeft, type: _ResizeHandleType.corner),
+      (anchor: box.bottomLeft, handle: box.topRight, type: _ResizeHandleType.corner),
+      (anchor: box.topRight, handle: box.bottomLeft, type: _ResizeHandleType.corner),
+      (anchor: box.topLeft, handle: box.bottomRight, type: _ResizeHandleType.corner),
+      if (allowFreeResize) ...[
+        (anchor: box.centerLeft, handle: box.centerRight, type: _ResizeHandleType.horizontal),
+        (anchor: box.centerRight, handle: box.centerLeft, type: _ResizeHandleType.horizontal),
+        (anchor: box.topCenter, handle: box.bottomCenter, type: _ResizeHandleType.vertical),
+        (anchor: box.bottomCenter, handle: box.topCenter, type: _ResizeHandleType.vertical),
+      ],
     ];
-    (Offset, Offset)? best;
+    ({Offset anchor, Offset handle, _ResizeHandleType type})? best;
     double bestDist = hitRadius;
-    for (final pair in pairs) {
-      final dist = (pos - pair.$2).distance;
+    for (final c in candidates) {
+      final dist = (pos - c.handle).distance;
       if (dist <= bestDist) {
         bestDist = dist;
-        best = pair;
+        best = c;
       }
     }
     return best;
@@ -847,6 +915,7 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
     _dragStartScreen = null;
     _resizeAnchorScreen = null;
     _resizeInitialVec = null;
+    _resizeHandleType = _ResizeHandleType.corner;
     _liveNotifier.resetTransient();
     if (wasErasing) {
       _finalizeEraseGesture();
@@ -1301,12 +1370,13 @@ class _LiveDrawingPainter extends CustomPainter {
       final dx = isDragging ? notifier.dragOffset.dx : 0.0;
       final dy = isDragging ? notifier.dragOffset.dy : 0.0;
       final anchor = notifier.resizeAnchor;
-      final scale = isResizing ? notifier.resizeScale : 1.0;
+      final scaleX = isResizing ? notifier.resizeScaleX : 1.0;
+      final scaleY = isResizing ? notifier.resizeScaleY : 1.0;
 
       canvas.save();
-      if (isResizing && anchor != null && scale != 1.0) {
+      if (isResizing && anchor != null && (scaleX != 1.0 || scaleY != 1.0)) {
         canvas.translate(anchor.dx, anchor.dy);
-        canvas.scale(scale, scale);
+        canvas.scale(scaleX, scaleY);
         canvas.translate(-anchor.dx, -anchor.dy);
       } else if (dx != 0.0 || dy != 0.0) {
         canvas.translate(dx, dy);
@@ -1350,10 +1420,10 @@ class _LiveDrawingPainter extends CustomPainter {
       canvas.restore();
 
       Offset transformPt(Offset pt) {
-        if (isResizing && anchor != null && scale != 1.0) {
+        if (isResizing && anchor != null && (scaleX != 1.0 || scaleY != 1.0)) {
           return Offset(
-            anchor.dx + (pt.dx - anchor.dx) * scale,
-            anchor.dy + (pt.dy - anchor.dy) * scale,
+            anchor.dx + (pt.dx - anchor.dx) * scaleX,
+            anchor.dy + (pt.dy - anchor.dy) * scaleY,
           );
         }
         return Offset(pt.dx + dx, pt.dy + dy);
@@ -1397,6 +1467,25 @@ class _LiveDrawingPainter extends CustomPainter {
       ]) {
         canvas.drawCircle(corner, 5.5, handleFill);
         canvas.drawCircle(corner, 5.5, handleBorder);
+      }
+
+      if (notifier.allowFreeResize) {
+        for (final mid in [displayBox.centerLeft, displayBox.centerRight]) {
+          final pill = RRect.fromRectAndRadius(
+            Rect.fromCenter(center: mid, width: 7.0, height: 18.0),
+            const Radius.circular(3.5),
+          );
+          canvas.drawRRect(pill, handleFill);
+          canvas.drawRRect(pill, handleBorder);
+        }
+        for (final mid in [displayBox.topCenter, displayBox.bottomCenter]) {
+          final pill = RRect.fromRectAndRadius(
+            Rect.fromCenter(center: mid, width: 18.0, height: 7.0),
+            const Radius.circular(3.5),
+          );
+          canvas.drawRRect(pill, handleFill);
+          canvas.drawRRect(pill, handleBorder);
+        }
       }
     }
 

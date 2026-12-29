@@ -1085,17 +1085,23 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
 
   void scaleSelection({
     required Offset anchorPdf,
-    required double scale,
+    required double scaleX,
+    required double scaleY,
   }) {
     if (!state.hasSelection) return;
-    if (!scale.isFinite || scale <= 0.0 || (scale - 1.0).abs() < 0.005) return;
+    if (!scaleX.isFinite || !scaleY.isFinite || scaleX <= 0.0 || scaleY <= 0.0) {
+      return;
+    }
+    if ((scaleX - 1.0).abs() < 0.005 && (scaleY - 1.0).abs() < 0.005) return;
+
+    final strokeScale = (scaleX + scaleY) * 0.5;
 
     Rect scaleRect(Rect rect) {
       return Rect.fromLTRB(
-        anchorPdf.dx + (rect.left - anchorPdf.dx) * scale,
-        anchorPdf.dy + (rect.top - anchorPdf.dy) * scale,
-        anchorPdf.dx + (rect.right - anchorPdf.dx) * scale,
-        anchorPdf.dy + (rect.bottom - anchorPdf.dy) * scale,
+        anchorPdf.dx + (rect.left - anchorPdf.dx) * scaleX,
+        anchorPdf.dy + (rect.top - anchorPdf.dy) * scaleY,
+        anchorPdf.dx + (rect.right - anchorPdf.dx) * scaleX,
+        anchorPdf.dy + (rect.bottom - anchorPdf.dy) * scaleY,
       );
     }
 
@@ -1112,7 +1118,7 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       return a.copyWith(
         id: newId,
         pdfRect: scaleRect(a.pdfRect),
-        strokeWidth: (a.strokeWidth * scale).clamp(0.2, 200.0),
+        strokeWidth: (a.strokeWidth * strokeScale).clamp(0.2, 200.0),
       );
     }).toList();
 
@@ -1127,13 +1133,13 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
         points: s.points
             .map(
               (p) => p.copyWith(
-                x: anchorPdf.dx + (p.x - anchorPdf.dx) * scale,
-                y: anchorPdf.dy + (p.y - anchorPdf.dy) * scale,
+                x: anchorPdf.dx + (p.x - anchorPdf.dx) * scaleX,
+                y: anchorPdf.dy + (p.y - anchorPdf.dy) * scaleY,
               ),
             )
             .toList(growable: false),
         color: s.color,
-        strokeWidth: (s.strokeWidth * scale).clamp(0.2, 200.0),
+        strokeWidth: (s.strokeWidth * strokeScale).clamp(0.2, 200.0),
         opacity: s.opacity,
         blendMode: s.blendMode,
         boundingBox: scaleRect(s.boundingBox),
