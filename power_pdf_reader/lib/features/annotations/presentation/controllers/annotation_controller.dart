@@ -1713,6 +1713,133 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     _syncAfterSelectionMutation(prevPending, newPending);
   }
 
+  /// تعديل خصائص المستطيلات / التظليلات المحددة فقط
+  void updateSelectedAnnotations({
+    Color? color,
+    double? opacity,
+    AnnotationBlendMode? blendMode,
+    bool recordHistory = true,
+    bool syncNow = false,
+  }) {
+    if (state.selectedAnnotationIds.isEmpty) return;
+    if (color == null && opacity == null && blendMode == null) return;
+
+    if (recordHistory) _pushHistorySnapshot();
+
+    final prevPending = state.pendingDeletedIds;
+    final newSelectedAnnots = <String>{};
+
+    final updatedAnnots = state.annotations.map((a) {
+      if (!state.selectedAnnotationIds.contains(a.id)) return a;
+      final newId = _nextId();
+      newSelectedAnnots.add(newId);
+      return a.copyWith(
+        id: newId,
+        color: color ?? a.color,
+        opacity: opacity != null ? opacity.clamp(0.1, 1.0).toDouble() : a.opacity,
+        blendMode: blendMode ?? a.blendMode,
+      );
+    }).toList();
+
+    final newPending = _computePendingDeletedIds(updatedAnnots, state.inkStrokes);
+
+    state = state.copyWith(
+      annotations: updatedAnnots,
+      pendingDeletedIds: newPending,
+      selectedAnnotationIds: newSelectedAnnots,
+      isDirty: true,
+      canUndo: recordHistory ? true : state.canUndo,
+      canRedo: recordHistory ? false : state.canRedo,
+      pdfSyncStatus: state.isReadOnly ? PdfSyncStatus.error : PdfSyncStatus.draftOnly,
+    );
+
+    if (syncNow) {
+      _syncAfterSelectionMutation(prevPending, newPending);
+    } else {
+      _scheduleAutoSave();
+    }
+  }
+
+  /// تعديل خصائص ضربات الحبر / الخطوط المحددة فقط
+  void updateSelectedInkStrokes({
+    Color? color,
+    double? strokeWidth,
+    StrokeLineStyle? lineStyle,
+    double? dashLength,
+    double? dashGap,
+    bool? arrowStart,
+    bool? arrowEnd,
+    bool recordHistory = true,
+    bool syncNow = false,
+  }) {
+    if (state.selectedInkStrokeIds.isEmpty) return;
+    if (color == null &&
+        strokeWidth == null &&
+        lineStyle == null &&
+        dashLength == null &&
+        dashGap == null &&
+        arrowStart == null &&
+        arrowEnd == null) {
+      return;
+    }
+
+    if (recordHistory) _pushHistorySnapshot();
+
+    final prevPending = state.pendingDeletedIds;
+    final newSelectedStrokes = <String>{};
+
+    final updatedStrokes = state.inkStrokes.map((s) {
+      if (!state.selectedInkStrokeIds.contains(s.id)) return s;
+      final newId = _nextId();
+      newSelectedStrokes.add(newId);
+      final nextWidth = strokeWidth != null
+          ? strokeWidth.clamp(0.8, 14.0).toDouble()
+          : s.strokeWidth;
+      final nextBBox = strokeWidth != null
+          ? CoordinateConverter.computePdfBoundingBox(s.points, nextWidth)
+          : s.boundingBox;
+      return InkStroke(
+        id: newId,
+        pageNumber: s.pageNumber,
+        brushType: s.brushType,
+        points: s.points,
+        color: color ?? s.color,
+        strokeWidth: nextWidth,
+        opacity: s.opacity,
+        blendMode: s.blendMode,
+        boundingBox: nextBBox,
+        groupId: s.groupId,
+        lineStyle: lineStyle ?? s.lineStyle,
+        dashLength: dashLength != null
+            ? dashLength.clamp(2.0, 28.0).toDouble()
+            : s.dashLength,
+        dashGap: dashGap != null
+            ? dashGap.clamp(2.0, 24.0).toDouble()
+            : s.dashGap,
+        arrowStart: arrowStart ?? s.arrowStart,
+        arrowEnd: arrowEnd ?? s.arrowEnd,
+      );
+    }).toList();
+
+    final newPending = _computePendingDeletedIds(state.annotations, updatedStrokes);
+
+    state = state.copyWith(
+      inkStrokes: updatedStrokes,
+      pendingDeletedIds: newPending,
+      selectedInkStrokeIds: newSelectedStrokes,
+      isDirty: true,
+      canUndo: recordHistory ? true : state.canUndo,
+      canRedo: recordHistory ? false : state.canRedo,
+      pdfSyncStatus: state.isReadOnly ? PdfSyncStatus.error : PdfSyncStatus.draftOnly,
+    );
+
+    if (syncNow) {
+      _syncAfterSelectionMutation(prevPending, newPending);
+    } else {
+      _scheduleAutoSave();
+    }
+  }
+
   void duplicateSelection() {
     if (!state.hasSelection) return;
     _pushHistorySnapshot();

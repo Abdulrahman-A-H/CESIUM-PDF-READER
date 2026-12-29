@@ -10,6 +10,7 @@ import '../../../drawing_engine/domain/models/ink_point.dart';
 import '../../../drawing_engine/domain/stylus_input_filter.dart';
 import '../../../drawing_engine/domain/stroke_generator.dart';
 import '../../../palette/presentation/widgets/advanced_color_picker_sheet.dart';
+import 'selection_properties_sheet.dart';
 
 enum _LiveMode { none, ink, line, rect, lasso, dragSelection, resizeSelection, eraser }
 
@@ -1269,7 +1270,7 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
 
     final selBox = _liveNotifier.selectionBox!;
     final canGroupStrokes = annotState.selectedInkStrokeIds.length >= 2;
-    final pillWidth = canGroupStrokes ? 220.0 : 176.0;
+    final pillWidth = canGroupStrokes ? 260.0 : 216.0;
     final double pillLeft = selBox.center.dx - pillWidth * 0.5;
     final double clampedLeft = pillLeft
         .clamp(
@@ -1307,6 +1308,16 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  IconButton(
+                    icon: const Icon(Icons.tune_rounded, size: 19, color: Colors.amber),
+                    tooltip: 'خصائص المحدد',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => SelectionPropertiesSheet.show(
+                      context,
+                      ref: ref,
+                      onAnnotationCommitted: widget.onAnnotationCommitted,
+                    ),
+                  ),
                   IconButton(
                     icon: const Icon(Icons.palette_outlined, size: 19, color: Colors.amber),
                     tooltip: 'تغيير اللون',
