@@ -223,6 +223,12 @@ class PdfIncrementalSaver {
                           blendMode: blendMode,
                           boundingBox: _computeInkBoundingBox(points, strokeWidth),
                           groupId: gid,
+                          lineStyle: StrokeLineStyle.values.firstWhere(
+                            (e) => e.name == item['ls'],
+                            orElse: () => StrokeLineStyle.solid,
+                          ),
+                          dashLength: (item['dl'] as num?)?.toDouble() ?? 8.0,
+                          dashGap: (item['dg'] as num?)?.toDouble() ?? 6.0,
                         ),
                       );
                       parsedCount++;
@@ -318,6 +324,12 @@ class PdfIncrementalSaver {
                         opacity: opacity,
                         blendMode: blendMode,
                         boundingBox: _computeInkBoundingBox(points, strokeWidth),
+                        lineStyle: StrokeLineStyle.values.firstWhere(
+                          (e) => e.name == decoded['ls'],
+                          orElse: () => StrokeLineStyle.solid,
+                        ),
+                        dashLength: (decoded['dl'] as num?)?.toDouble() ?? 8.0,
+                        dashGap: (decoded['dg'] as num?)?.toDouble() ?? 6.0,
                       ),
                     );
                   }
@@ -1448,6 +1460,11 @@ endobj
                 .map((p) => (p.pressure * 100.0).round().clamp(0, 100).toInt())
                 .toList();
           }
+          if (stroke.lineStyle != StrokeLineStyle.solid) {
+            inkMeta['ls'] = stroke.lineStyle.name;
+            inkMeta['dl'] = stroke.dashLength;
+            inkMeta['dg'] = stroke.dashGap;
+          }
           metaEncoded = _encodeCesiumMeta(inkMeta);
         } else {
           final gid = primary.groupId ?? primary.id;
@@ -1467,6 +1484,11 @@ endobj
               item['pr'] = stroke.points
                   .map((p) => (p.pressure * 100.0).round().clamp(0, 100).toInt())
                   .toList();
+            }
+            if (stroke.lineStyle != StrokeLineStyle.solid) {
+              item['ls'] = stroke.lineStyle.name;
+              item['dl'] = stroke.dashLength;
+              item['dg'] = stroke.dashGap;
             }
             return item;
           }).toList();
@@ -1621,8 +1643,11 @@ $xrefStart
 
     // للقلم العادي (BrushType.ballpoint): مسار خط مركزي متجانس السُمك مطابق 100% لشاشة الرسم
     if (stroke.brushType == BrushType.ballpoint && pts.length >= 2) {
+      final dashCmd = stroke.lineStyle == StrokeLineStyle.solid
+          ? ''
+          : '[${(stroke.lineStyle == StrokeLineStyle.dotted ? 0.01 : stroke.dashLength).toStringAsFixed(2)} ${(stroke.dashGap + stroke.strokeWidth).toStringAsFixed(2)}] 0 d\n';
       final sb = StringBuffer(
-        'q\n/GS1 gs\n$r $g $b RG\n${stroke.strokeWidth.toStringAsFixed(2)} w\n1 J\n1 j\n',
+        'q\n/GS1 gs\n$r $g $b RG\n${stroke.strokeWidth.toStringAsFixed(2)} w\n1 J\n1 j\n$dashCmd',
       );
       Offset prevStart = Offset(pts.first.x - originX, pts.first.y - originY);
       sb.writeln('${prevStart.dx.toStringAsFixed(2)} ${prevStart.dy.toStringAsFixed(2)} m');

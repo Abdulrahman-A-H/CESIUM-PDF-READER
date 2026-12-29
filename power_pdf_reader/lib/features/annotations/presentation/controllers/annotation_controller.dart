@@ -49,6 +49,9 @@ class AnnotationState {
   final BrushType activeBrush;
   final Color penColor;
   final double penThickness;
+  final StrokeLineStyle penLineStyle;
+  final double penDashLength;
+  final double penDashGap;
   final Color highlighterColor;
   final double highlighterOpacity;
   final Color activeColor;
@@ -85,6 +88,9 @@ class AnnotationState {
     this.activeBrush = BrushType.ballpoint,
     this.penColor = const Color(0xFF1E88E5),
     this.penThickness = 2.5,
+    this.penLineStyle = StrokeLineStyle.solid,
+    this.penDashLength = 8.0,
+    this.penDashGap = 6.0,
     this.highlighterColor = const Color(0xFFFFEB3B),
     this.highlighterOpacity = 0.45,
     this.activeColor = const Color(0xFF1E88E5),
@@ -137,6 +143,9 @@ class AnnotationState {
     BrushType? activeBrush,
     Color? penColor,
     double? penThickness,
+    StrokeLineStyle? penLineStyle,
+    double? penDashLength,
+    double? penDashGap,
     Color? highlighterColor,
     double? highlighterOpacity,
     Color? activeColor,
@@ -177,6 +186,9 @@ class AnnotationState {
       activeBrush: activeBrush ?? this.activeBrush,
       penColor: penColor ?? this.penColor,
       penThickness: penThickness ?? this.penThickness,
+      penLineStyle: penLineStyle ?? this.penLineStyle,
+      penDashLength: penDashLength ?? this.penDashLength,
+      penDashGap: penDashGap ?? this.penDashGap,
       highlighterColor: highlighterColor ?? this.highlighterColor,
       highlighterOpacity: highlighterOpacity ?? this.highlighterOpacity,
       activeColor: activeColor ?? this.activeColor,
@@ -712,6 +724,18 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     state = state.copyWith(penThickness: thickness.clamp(0.8, 14.0).toDouble());
   }
 
+  void setPenLineStyle(StrokeLineStyle style) {
+    state = state.copyWith(penLineStyle: style);
+  }
+
+  void setPenDashLength(double length) {
+    state = state.copyWith(penDashLength: length.clamp(2.0, 28.0).toDouble());
+  }
+
+  void setPenDashGap(double gap) {
+    state = state.copyWith(penDashGap: gap.clamp(2.0, 24.0).toDouble());
+  }
+
   void setHighlighterColor(Color color) {
     state = state.copyWith(
       highlighterColor: color,
@@ -992,6 +1016,9 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
           boundingBox:
               CoordinateConverter.computePdfBoundingBox(unmod, stroke.strokeWidth),
           groupId: stroke.groupId,
+          lineStyle: stroke.lineStyle,
+          dashLength: stroke.dashLength,
+          dashGap: stroke.dashGap,
         ),
       );
     }
@@ -1081,6 +1108,9 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
         blendMode: s.blendMode,
         boundingBox: s.boundingBox.shift(pdfDelta),
         groupId: s.groupId,
+        lineStyle: s.lineStyle,
+        dashLength: s.dashLength,
+        dashGap: s.dashGap,
       );
     }).toList();
 
@@ -1161,6 +1191,9 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
         blendMode: s.blendMode,
         boundingBox: scaleRect(s.boundingBox),
         groupId: s.groupId,
+        lineStyle: s.lineStyle,
+        dashLength: s.dashLength,
+        dashGap: s.dashGap,
       );
     }).toList();
 
@@ -1204,6 +1237,9 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
         blendMode: s.blendMode,
         boundingBox: s.boundingBox,
         groupId: newGroupId,
+        lineStyle: s.lineStyle,
+        dashLength: s.dashLength,
+        dashGap: s.dashGap,
       );
     }).toList();
 
@@ -1279,6 +1315,9 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
         blendMode: s.blendMode,
         boundingBox: s.boundingBox,
         groupId: s.groupId,
+        lineStyle: s.lineStyle,
+        dashLength: s.dashLength,
+        dashGap: s.dashGap,
       );
     }).toList();
 
@@ -1343,6 +1382,9 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
           groupId: s.groupId != null
               ? duplicatedGroupIds.putIfAbsent(s.groupId!, () => 'g_${_nextId()}')
               : null,
+          lineStyle: s.lineStyle,
+          dashLength: s.dashLength,
+          dashGap: s.dashGap,
         ),
       );
     }

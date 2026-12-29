@@ -272,6 +272,11 @@ class AnnotationStorageService {
           .map((pt) => [pt.x, pt.y, pt.pressure, pt.tilt, pt.timestamp])
           .toList(),
       if (s.groupId != null) 'groupId': s.groupId,
+      if (s.lineStyle != StrokeLineStyle.solid) ...{
+        'lineStyle': s.lineStyle.name,
+        'dashLength': s.dashLength,
+        'dashGap': s.dashGap,
+      },
     };
   }
 
@@ -309,6 +314,12 @@ class AnnotationStorageService {
         blendMode: blendMode,
         boundingBox: Rect.fromLTRB(bboxList[0], bboxList[1], bboxList[2], bboxList[3]),
         groupId: m['groupId'] as String?,
+        lineStyle: StrokeLineStyle.values.firstWhere(
+          (e) => e.name == m['lineStyle'],
+          orElse: () => StrokeLineStyle.solid,
+        ),
+        dashLength: (m['dashLength'] as num?)?.toDouble() ?? 8.0,
+        dashGap: (m['dashGap'] as num?)?.toDouble() ?? 6.0,
       );
     } catch (_) {
       return null;

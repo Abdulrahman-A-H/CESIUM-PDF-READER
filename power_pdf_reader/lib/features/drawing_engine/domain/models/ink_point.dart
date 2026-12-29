@@ -1,6 +1,13 @@
 import 'dart:ui';
 import 'brush_type.dart';
 
+/// نمط خط الحبر (متصل، متقطع بحواف دائرية، منقّط)
+enum StrokeLineStyle {
+  solid,
+  dashed,
+  dotted,
+}
+
 /// نقطة إدخال فردية مع قراءات حساسية الضغط وزاوية الميلان
 class InkPoint {
   final double x;
@@ -48,6 +55,9 @@ class InkStroke {
   final BlendMode blendMode;
   final Rect boundingBox;
   final String? groupId;
+  final StrokeLineStyle lineStyle;
+  final double dashLength;
+  final double dashGap;
 
   const InkStroke({
     required this.id,
@@ -60,6 +70,9 @@ class InkStroke {
     required this.blendMode,
     required this.boundingBox,
     this.groupId,
+    this.lineStyle = StrokeLineStyle.solid,
+    this.dashLength = 8.0,
+    this.dashGap = 6.0,
   });
 
   /// فحص ما إذا كانت نقطة لمس معينة تتقاطع مع هذه الضربة (لاستخدام الممحاة)

@@ -87,6 +87,9 @@ class _LiveDrawNotifier extends ChangeNotifier {
   double opacity = 1.0;
   double strokeWidth = 2.5;
   BlendMode blendMode = BlendMode.srcOver;
+  StrokeLineStyle lineStyle = StrokeLineStyle.solid;
+  double dashLength = 8.0;
+  double dashGap = 6.0;
 
   void resetTransient() {
     mode = _LiveMode.none;
@@ -270,7 +273,7 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
             ),
           );
         } else {
-          final path = _cachedStrokePaths.putIfAbsent(s.id, () {
+          final basePath = _cachedStrokePaths.putIfAbsent(s.id, () {
             final pts = CoordinateConverter.pdfToScreenInkPoints(
               pdfPoints: s.points,
               pageSizeOnScreen: widget.pageSizeOnScreen,
@@ -278,6 +281,13 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
             ).map((p) => p.offset).toList(growable: false);
             return StrokeGenerator.generateCenterlinePath(pts);
           });
+          final path = _applyStrokeLineStyle(
+            basePath,
+            style: s.lineStyle,
+            dash: s.dashLength * scale,
+            gap: s.dashGap * scale,
+            strokeWidth: s.strokeWidth * scale,
+          );
           strokeDrawables.add(
             _SelectedStrokeDrawable(
               path: path,
@@ -429,7 +439,10 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
         ..color = state.penColor
         ..opacity = 1.0
         ..strokeWidth = basePdfWidth * scale
-        ..blendMode = state.activeBrush.blendMode;
+        ..blendMode = state.activeBrush.blendMode
+        ..lineStyle = isNormalPen ? state.penLineStyle : StrokeLineStyle.solid
+        ..dashLength = state.penDashLength * scale
+        ..dashGap = state.penDashGap * scale;
       _liveNotifier.notify();
     } else {
       _activePointerId = event.pointer;
@@ -712,6 +725,9 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
         opacity: 1.0,
         blendMode: state.activeBrush.blendMode,
         boundingBox: bounds,
+        lineStyle: isNormalPen ? state.penLineStyle : StrokeLineStyle.solid,
+        dashLength: state.penDashLength,
+        dashGap: state.penDashGap,
       );
 
       _activeScreenPoints.clear();
@@ -1309,7 +1325,7 @@ class _CommittedAnnotationsPainter extends CustomPainter {
           continue;
         }
 
-        final path = cachedPaths.putIfAbsent(stroke.id, () {
+        final basePath = cachedPaths.putIfAbsent(stroke.id, () {
           final pts = CoordinateConverter.pdfToScreenInkPoints(
             pdfPoints: stroke.points,
             pageSizeOnScreen: pageSizeOnScreen,
@@ -1317,6 +1333,13 @@ class _CommittedAnnotationsPainter extends CustomPainter {
           ).map((p) => p.offset).toList(growable: false);
           return StrokeGenerator.generateCenterlinePath(pts);
         });
+        final path = _applyStrokeLineStyle(
+          basePath,
+          style: stroke.lineStyle,
+          dash: stroke.dashLength * scale,
+          gap: stroke.dashGap * scale,
+          strokeWidth: stroke.strokeWidth * scale,
+        );
 
         final paint = Paint()
           ..color = stroke.color.withOpacity(stroke.opacity)
@@ -1566,10 +1589,27 @@ class _LiveDrawingPainter extends CustomPainter {
         ..isAntiAlias = true
         ..blendMode = notifier.blendMode;
 
-      canvas.drawPath(path, paint);
+      if (notifier.lineStyle != StrokeLineStyle.solid) {
+        final fullPath = Path.from(path);
+        if (notifier.lastMid != null && notifier.lastPoint != null) {
+          fullPath.lineTo(notifier.lastPoint!.dx, notifier.lastPoint!.dy);
+        }
+        canvas.drawPath(
+          _applyStrokeLineStyle(
+            fullPath,
+            style: notifier.lineStyle,
+            dash: notifier.dashLength,
+            gap: notifier.dashGap,
+            strokeWidth: notifier.strokeWidth,
+          ),
+          paint,
+        );
+      } else {
+        canvas.drawPath(path, paint);
 
-      if (notifier.lastMid != null && notifier.lastPoint != null) {
-        canvas.drawLine(notifier.lastMid!, notifier.lastPoint!, paint);
+        if (notifier.lastMid != null && notifier.lastPoint != null) {
+          canvas.drawLine(notifier.lastMid!, notifier.lastPoint!, paint);
+        }
       }
       return;
     }
@@ -1659,4 +1699,31 @@ class _LiveDrawingPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _LiveDrawingPainter oldDelegate) =>
       oldDelegate.selectionSignature != selectionSignature;
+}
+
+/// تحويل مسار حبر متصل إلى مسار متقطع بحواف دائرية أو منقّط عبر PathMetrics
+Path _applyStrokeLineStyle(
+  Path source, {
+  required StrokeLineStyle style,
+  required double dash,
+  required double gap,
+  required double strokeWidth,
+}) {
+  if (style == StrokeLineStyle.solid) return source;
+
+  final isDotted = style == StrokeLineStyle.dotted;
+  final segLen = isDotted ? 0.01 : math.max(0.5, dash);
+  // تعويض امتداد الحواف الدائرية (StrokeCap.round) حتى تكون المسافة المرئية دقيقة
+  final stepGap = math.max(0.5, gap + strokeWidth);
+
+  final out = Path();
+  for (final metric in source.computeMetrics()) {
+    double dist = 0.0;
+    while (dist < metric.length) {
+      final end = math.min(dist + segLen, metric.length);
+      out.addPath(metric.extractPath(dist, end), Offset.zero);
+      dist += segLen + stepGap;
+    }
+  }
+  return out;
 }

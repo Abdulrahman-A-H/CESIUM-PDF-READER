@@ -1,9 +1,11 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:power_pdf_reader/features/annotations/domain/models/pdf_annotation.dart';
 import 'package:power_pdf_reader/features/annotations/presentation/controllers/annotation_controller.dart';
 import 'package:power_pdf_reader/features/annotations/presentation/widgets/blend_mode_selector_dialog.dart';
+import 'package:power_pdf_reader/features/drawing_engine/domain/models/ink_point.dart';
 import 'advanced_color_picker_sheet.dart';
 import 'animated_tool_item.dart';
 
@@ -158,8 +160,14 @@ class DockedAnnotationToolbar extends ConsumerWidget {
       optionsPanel = _PenOptionsPanel(
         color: state.penColor,
         thickness: state.penThickness,
+        lineStyle: state.penLineStyle,
+        dashLength: state.penDashLength,
+        dashGap: state.penDashGap,
         onColorChanged: notifier.setPenColor,
         onThicknessChanged: notifier.setPenThickness,
+        onLineStyleChanged: notifier.setPenLineStyle,
+        onDashLengthChanged: notifier.setPenDashLength,
+        onDashGapChanged: notifier.setPenDashGap,
         onClose: () => ref.read(openToolPanelProvider.notifier).state = null,
       );
     } else if (openPanel == AnnotationType.highlightRect) {
@@ -643,12 +651,18 @@ class _EraserOptionsPanel extends StatelessWidget {
   }
 }
 
-/// لوحة خيارات القلم العادي (اللون + السُمك + معاينة حية)
+/// لوحة خيارات القلم العادي (اللون + السُمك + نمط الخط + معاينة حية)
 class _PenOptionsPanel extends ConsumerWidget {
   final Color color;
   final double thickness;
+  final StrokeLineStyle lineStyle;
+  final double dashLength;
+  final double dashGap;
   final ValueChanged<Color> onColorChanged;
   final ValueChanged<double> onThicknessChanged;
+  final ValueChanged<StrokeLineStyle> onLineStyleChanged;
+  final ValueChanged<double> onDashLengthChanged;
+  final ValueChanged<double> onDashGapChanged;
   final VoidCallback onClose;
 
   static const _quickSizes = [1.5, 2.5, 4.5, 7.5];
@@ -656,8 +670,14 @@ class _PenOptionsPanel extends ConsumerWidget {
   const _PenOptionsPanel({
     required this.color,
     required this.thickness,
+    required this.lineStyle,
+    required this.dashLength,
+    required this.dashGap,
     required this.onColorChanged,
     required this.onThicknessChanged,
+    required this.onLineStyleChanged,
+    required this.onDashLengthChanged,
+    required this.onDashGapChanged,
     required this.onClose,
   });
 
@@ -698,11 +718,16 @@ class _PenOptionsPanel extends ConsumerWidget {
               ),
               const SizedBox(width: 10),
               Expanded(
-                child: Container(
-                  height: thickness.clamp(1.0, 12.0).toDouble(),
-                  decoration: BoxDecoration(
-                    color: color,
-                    borderRadius: BorderRadius.circular(10),
+                child: SizedBox(
+                  height: 16,
+                  child: CustomPaint(
+                    painter: _PenLinePreviewPainter(
+                      color: color,
+                      thickness: thickness.clamp(1.0, 10.0).toDouble(),
+                      lineStyle: lineStyle,
+                      dashLength: dashLength,
+                      dashGap: dashGap,
+                    ),
                   ),
                 ),
               ),
@@ -794,10 +819,166 @@ class _PenOptionsPanel extends ConsumerWidget {
               ),
             ],
           ),
+          const SizedBox(height: 8),
+
+          // نمط الخط (متصل / متقطع بحواف دائرية / منقّط)
+          Row(
+            children: [
+              for (final entry in const [
+                (StrokeLineStyle.solid, 'متصل'),
+                (StrokeLineStyle.dashed, 'متقطع'),
+                (StrokeLineStyle.dotted, 'منقّط'),
+              ]) ...[
+                ChoiceChip(
+                  label: Text(
+                    entry.$2,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                      color: lineStyle == entry.$1 ? Colors.black : Colors.white70,
+                    ),
+                  ),
+                  selected: lineStyle == entry.$1,
+                  selectedColor: Colors.amber,
+                  backgroundColor: const Color(0xFF333333),
+                  visualDensity: VisualDensity.compact,
+                  onSelected: (_) => onLineStyleChanged(entry.$1),
+                ),
+                const SizedBox(width: 6),
+              ],
+            ],
+          ),
+
+          if (lineStyle == StrokeLineStyle.dashed) ...[
+            const SizedBox(height: 4),
+            Row(
+              children: [
+                const SizedBox(
+                  width: 58,
+                  child: Text(
+                    'طول الشرطة',
+                    style: TextStyle(fontSize: 11, color: Colors.white70),
+                  ),
+                ),
+                Expanded(
+                  child: SliderTheme(
+                    data: SliderTheme.of(context).copyWith(
+                      trackHeight: 3,
+                      thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+                    ),
+                    child: Slider(
+                      value: dashLength.clamp(2.0, 28.0).toDouble(),
+                      min: 2.0,
+                      max: 28.0,
+                      activeColor: Colors.amber,
+                      inactiveColor: Colors.white24,
+                      onChanged: onDashLengthChanged,
+                    ),
+                  ),
+                ),
+                SizedBox(
+                  width: 28,
+                  child: Text(
+                    '${dashLength.round()}',
+                    textAlign: TextAlign.end,
+                    style: const TextStyle(fontSize: 11, color: Colors.white70),
+                  ),
+                ),
+              ],
+            ),
+          ],
+
+          if (lineStyle != StrokeLineStyle.solid) ...[
+            Row(
+              children: [
+                const SizedBox(
+                  width: 58,
+                  child: Text(
+                    'المسافة',
+                    style: TextStyle(fontSize: 11, color: Colors.white70),
+                  ),
+                ),
+                Expanded(
+                  child: SliderTheme(
+                    data: SliderTheme.of(context).copyWith(
+                      trackHeight: 3,
+                      thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+                    ),
+                    child: Slider(
+                      value: dashGap.clamp(2.0, 24.0).toDouble(),
+                      min: 2.0,
+                      max: 24.0,
+                      activeColor: Colors.amber,
+                      inactiveColor: Colors.white24,
+                      onChanged: onDashGapChanged,
+                    ),
+                  ),
+                ),
+                SizedBox(
+                  width: 28,
+                  child: Text(
+                    '${dashGap.round()}',
+                    textAlign: TextAlign.end,
+                    style: const TextStyle(fontSize: 11, color: Colors.white70),
+                  ),
+                ),
+              ],
+            ),
+          ],
         ],
       ),
     );
   }
+}
+
+class _PenLinePreviewPainter extends CustomPainter {
+  final Color color;
+  final double thickness;
+  final StrokeLineStyle lineStyle;
+  final double dashLength;
+  final double dashGap;
+
+  const _PenLinePreviewPainter({
+    required this.color,
+    required this.thickness,
+    required this.lineStyle,
+    required this.dashLength,
+    required this.dashGap,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final cy = size.height * 0.5;
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = thickness
+      ..strokeCap = StrokeCap.round
+      ..isAntiAlias = true;
+
+    if (lineStyle == StrokeLineStyle.solid) {
+      canvas.drawLine(Offset(0, cy), Offset(size.width, cy), paint);
+      return;
+    }
+
+    final segLen = lineStyle == StrokeLineStyle.dotted ? 0.01 : dashLength;
+    final step = segLen + dashGap + thickness;
+    double x = thickness * 0.5;
+    final maxX = size.width - thickness * 0.5;
+    while (x <= maxX) {
+      final endX = math.min(x + segLen, maxX);
+      canvas.drawLine(Offset(x, cy), Offset(endX, cy), paint);
+      x += step;
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _PenLinePreviewPainter oldDelegate) =>
+      oldDelegate.color != color ||
+      oldDelegate.thickness != thickness ||
+      oldDelegate.lineStyle != lineStyle ||
+      oldDelegate.dashLength != dashLength ||
+      oldDelegate.dashGap != dashGap;
 }
 
 /// لوحة خيارات التظليل المستطيل (اللون + Blend Mode + الشفافية)
