@@ -141,8 +141,6 @@ class PdfIncrementalSaver {
           if (nmMatch == null) continue;
 
           final id = nmMatch.group(1)!;
-          // نسجّل المعرف دائماً حتى لو كان جسم التعليق معطوباً لمنع حذفه بالخطأ مستقبلاً
-          allIds.add(id);
 
           try {
             bool parsedFromMeta = false;
@@ -156,7 +154,86 @@ class PdfIncrementalSaver {
               final decoded = jsonDecode(utf8.decode(base64Url.decode(encoded)));
               if (decoded is Map<String, dynamic>) {
                 final kind = decoded['k'] as String?;
-                if (kind == 'sq') {
+                if (kind == 'ink_grp') {
+                  final rawGroups = _readInkListGroups(doc, annotBody);
+                  final items = decoded['items'];
+                  final gid = decoded['gid'] as String?;
+                  if (items is List && items.isNotEmpty) {
+                    int parsedCount = 0;
+                    for (int idx = 0; idx < items.length; idx++) {
+                      final item = items[idx];
+                      if (item is! Map<String, dynamic>) continue;
+                      final itemId = item['id'] as String?;
+                      if (itemId == null || itemId.isEmpty) continue;
+                      allIds.add(itemId);
+                      if (idx >= rawGroups.length || rawGroups[idx].isEmpty) continue;
+
+                      final rawPoints = rawGroups[idx];
+                      final brName = item['br'] as String?;
+                      final brushType = BrushType.values.firstWhere(
+                        (e) => e.name == brName,
+                        orElse: () => BrushType.fountainPen,
+                      );
+                      final colorVal = (item['c'] as num?)?.toInt() ?? 0xFF000000;
+                      final opacity = ((item['o'] as num?)?.toDouble() ??
+                              brushType.defaultOpacity)
+                          .clamp(0.0, 1.0)
+                          .toDouble();
+                      final strokeWidth =
+                          (item['sw'] as num?)?.toDouble() ?? brushType.baseSize;
+                      final bmIdx = (item['bm'] as num?)?.toInt();
+                      final blendMode = (bmIdx != null &&
+                              bmIdx >= 0 &&
+                              bmIdx < BlendMode.values.length)
+                          ? BlendMode.values[bmIdx]
+                          : brushType.blendMode;
+                      final prRaw = item['pr'];
+                      final List<dynamic>? prList =
+                          (prRaw is List && prRaw.length == rawPoints.length)
+                              ? prRaw
+                              : null;
+
+                      final points = <InkPoint>[];
+                      for (int pIdx = 0; pIdx < rawPoints.length; pIdx++) {
+                        final pVal = prList != null
+                            ? ((prList[pIdx] as num).toDouble() / 100.0)
+                                .clamp(0.0, 1.0)
+                                .toDouble()
+                            : 0.5;
+                        points.add(
+                          InkPoint(
+                            x: rawPoints[pIdx].x,
+                            y: rawPoints[pIdx].y,
+                            pressure: pVal,
+                            tilt: 0.0,
+                            timestamp: 0,
+                          ),
+                        );
+                      }
+
+                      inkStrokes.add(
+                        InkStroke(
+                          id: itemId,
+                          pageNumber: pageNumber,
+                          brushType: brushType,
+                          points: points,
+                          color: Color(colorVal),
+                          strokeWidth: strokeWidth,
+                          opacity: opacity,
+                          blendMode: blendMode,
+                          boundingBox: _computeInkBoundingBox(points, strokeWidth),
+                          groupId: gid,
+                        ),
+                      );
+                      parsedCount++;
+                    }
+                    if (parsedCount == 0) {
+                      allIds.add(id);
+                    }
+                    parsedFromMeta = true;
+                  }
+                } else if (kind == 'sq') {
+                  allIds.add(id);
                   final rect = _readPdfRect(doc, annotBody);
                   if (rect != null) {
                     final typeName = decoded['type'] as String?;
@@ -193,6 +270,7 @@ class PdfIncrementalSaver {
                   }
                   parsedFromMeta = true;
                 } else if (kind == 'ink') {
+                  allIds.add(id);
                   final rawPoints = _readInkListPoints(doc, annotBody);
                   if (rawPoints.isNotEmpty) {
                     final brName = decoded['br'] as String?;
@@ -249,6 +327,7 @@ class PdfIncrementalSaver {
             }
 
             if (parsedFromMeta) continue;
+            allIds.add(id);
 
             // قراءة احتياطية للملفات المحفوظة بإصدارات قديمة بدون /CesiumMeta
             if (RegExp(r'/Subtype\s*/Square\b').hasMatch(annotBody)) {
@@ -313,6 +392,7 @@ class PdfIncrementalSaver {
               );
             }
           } catch (e) {
+            allIds.add(id);
             debugPrint('PdfIncrementalSaver parse annot ($id) error: $e');
           }
         }
@@ -1126,7 +1206,17 @@ class PdfIncrementalSaver {
         final nmMatch = annotBody != null ? _cesiumNmRegex.firstMatch(annotBody) : null;
         if (nmMatch != null) {
           final cesiumId = nmMatch.group(1)!;
-          if (deletedIds.contains(cesiumId)) {
+          final groupMemberIds =
+              annotBody != null ? _readCesiumGroupMemberIds(annotBody) : null;
+          if (groupMemberIds != null && groupMemberIds.isNotEmpty) {
+            if (groupMemberIds.any(deletedIds.contains)) {
+              // تم حذف أو تعديل ضربة داخل المجموعة: نُزيل الكائن القديم وتُعاد كتابة الباقي كمجموعة محدثة
+              pageModified = true;
+            } else {
+              finalRefs.add('${ref.objNum} ${ref.gen} R');
+              alreadyEmbeddedIds.addAll(groupMemberIds);
+            }
+          } else if (deletedIds.contains(cesiumId)) {
             // عنصر محذوف صراحةً بالممحاة أو التراجع: تتم إزالته من مصفوفة /Annots
             pageModified = true;
           } else {
@@ -1240,27 +1330,41 @@ endobj
         finalRefs.add('$annotObjNum 0 R');
       }
 
-      // إضافة ضربات القلم الحر الجديدة مع Appearance Stream مضلع مطابق لحساسية الضغط
-      for (final stroke in strokesByPage[pageNumber] ?? const <InkStroke>[]) {
-        if (alreadyEmbeddedIds.contains(stroke.id) || deletedIds.contains(stroke.id)) continue;
-        if (stroke.points.isEmpty) continue;
+      // إضافة ضربات القلم الحر الجديدة مجمّعة بذكاء في كائنات /Ink متماسكة
+      final pendingStrokes = (strokesByPage[pageNumber] ?? const <InkStroke>[])
+          .where((s) =>
+              !alreadyEmbeddedIds.contains(s.id) &&
+              !deletedIds.contains(s.id) &&
+              s.points.isNotEmpty)
+          .toList();
+
+      final groupedStrokes = _groupInkStrokesForExport(pendingStrokes);
+
+      for (final group in groupedStrokes) {
+        if (group.isEmpty) continue;
         pageModified = true;
 
         final apObjNum = nextObjNum++;
         final annotObjNum = nextObjNum++;
 
-        double minX = stroke.points.first.x;
-        double maxX = stroke.points.first.x;
-        double minY = stroke.points.first.y;
-        double maxY = stroke.points.first.y;
-        for (final pt in stroke.points) {
-          minX = math.min(minX, pt.x);
-          maxX = math.max(maxX, pt.x);
-          minY = math.min(minY, pt.y);
-          maxY = math.max(maxY, pt.y);
+        double minX = double.infinity;
+        double maxX = double.negativeInfinity;
+        double minY = double.infinity;
+        double maxY = double.negativeInfinity;
+        double maxStrokeW = 1.0;
+
+        for (final stroke in group) {
+          maxStrokeW = math.max(maxStrokeW, stroke.strokeWidth);
+          for (final pt in stroke.points) {
+            minX = math.min(minX, pt.x);
+            maxX = math.max(maxX, pt.x);
+            minY = math.min(minY, pt.y);
+            maxY = math.max(maxY, pt.y);
+          }
         }
 
-        final pad = math.max(2.0, stroke.strokeWidth);
+        final primary = group.first;
+        final pad = math.max(2.0, maxStrokeW);
         final llx = minX - pad;
         final lly = minY - pad;
         final urx = maxX + pad;
@@ -1268,20 +1372,26 @@ endobj
         final w = math.max(2.0, urx - llx);
         final h = math.max(2.0, ury - lly);
 
-        final r = (stroke.color.red / 255.0).toStringAsFixed(3);
-        final g = (stroke.color.green / 255.0).toStringAsFixed(3);
-        final b = (stroke.color.blue / 255.0).toStringAsFixed(3);
-        final ca = stroke.opacity.toStringAsFixed(2);
-        final bmName = stroke.blendMode == BlendMode.multiply ? '/Multiply' : '/Normal';
+        final r = (primary.color.red / 255.0).toStringAsFixed(3);
+        final g = (primary.color.green / 255.0).toStringAsFixed(3);
+        final b = (primary.color.blue / 255.0).toStringAsFixed(3);
+        final ca = primary.opacity.toStringAsFixed(2);
+        final bmName = group.every((s) => s.blendMode == BlendMode.multiply)
+            ? '/Multiply'
+            : '/Normal';
 
-        final apContent = _buildInkAppearanceContent(
-          stroke: stroke,
-          originX: llx,
-          originY: lly,
-          r: r,
-          g: g,
-          b: b,
-        );
+        final apContent = group
+            .map(
+              (stroke) => _buildInkAppearanceContent(
+                stroke: stroke,
+                originX: llx,
+                originY: lly,
+                r: (stroke.color.red / 255.0).toStringAsFixed(3),
+                g: (stroke.color.green / 255.0).toStringAsFixed(3),
+                b: (stroke.color.blue / 255.0).toStringAsFixed(3),
+              ),
+            )
+            .join('\n');
 
         updatedEntries[apObjNum] = doc.bytes.length + builder.length;
         writeAscii('''$apObjNum 0 obj
@@ -1310,41 +1420,79 @@ endobj
 
         final rectStr =
             '${llx.toStringAsFixed(2)} ${lly.toStringAsFixed(2)} ${urx.toStringAsFixed(2)} ${ury.toStringAsFixed(2)}';
-        final inkPointsStr = stroke.points
-            .map((p) => '${p.x.toStringAsFixed(2)} ${p.y.toStringAsFixed(2)}')
+        final inkListStr = group
+            .map(
+              (stroke) =>
+                  '[ ${stroke.points.map((p) => '${p.x.toStringAsFixed(2)} ${p.y.toStringAsFixed(2)}').join(' ')} ]',
+            )
             .join(' ');
-        final hasCustomPressure = stroke.points.any((p) => (p.pressure - 0.5).abs() > 0.01);
-        final inkMeta = <String, dynamic>{
-          'k': 'ink',
-          'br': stroke.brushType.name,
-          'c': stroke.color.value,
-          'o': stroke.opacity,
-          'sw': stroke.strokeWidth,
-          'bm': stroke.blendMode.index,
-        };
-        if (hasCustomPressure) {
-          inkMeta['pr'] = stroke.points
-              .map((p) => (p.pressure * 100.0).round().clamp(0, 100).toInt())
-              .toList();
+
+        final String nmValue;
+        final String metaEncoded;
+
+        if (group.length == 1) {
+          final stroke = primary;
+          nmValue = 'cesium_${stroke.id}';
+          final hasCustomPressure =
+              stroke.points.any((p) => (p.pressure - 0.5).abs() > 0.01);
+          final inkMeta = <String, dynamic>{
+            'k': 'ink',
+            'br': stroke.brushType.name,
+            'c': stroke.color.value,
+            'o': stroke.opacity,
+            'sw': stroke.strokeWidth,
+            'bm': stroke.blendMode.index,
+          };
+          if (hasCustomPressure) {
+            inkMeta['pr'] = stroke.points
+                .map((p) => (p.pressure * 100.0).round().clamp(0, 100).toInt())
+                .toList();
+          }
+          metaEncoded = _encodeCesiumMeta(inkMeta);
+        } else {
+          final gid = primary.groupId ?? primary.id;
+          nmValue = 'cesium_grp_$gid';
+          final items = group.map((stroke) {
+            final hasCustomPressure =
+                stroke.points.any((p) => (p.pressure - 0.5).abs() > 0.01);
+            final item = <String, dynamic>{
+              'id': stroke.id,
+              'br': stroke.brushType.name,
+              'c': stroke.color.value,
+              'o': stroke.opacity,
+              'sw': stroke.strokeWidth,
+              'bm': stroke.blendMode.index,
+            };
+            if (hasCustomPressure) {
+              item['pr'] = stroke.points
+                  .map((p) => (p.pressure * 100.0).round().clamp(0, 100).toInt())
+                  .toList();
+            }
+            return item;
+          }).toList();
+          metaEncoded = _encodeCesiumMeta({
+            'k': 'ink_grp',
+            'gid': gid,
+            'items': items,
+          });
         }
-        final metaEncoded = _encodeCesiumMeta(inkMeta);
 
         updatedEntries[annotObjNum] = doc.bytes.length + builder.length;
         writeAscii('''$annotObjNum 0 obj
 <<
   /Type /Annot
   /Subtype /Ink
-  /NM (cesium_${stroke.id})
+  /NM ($nmValue)
   /CesiumMeta ($metaEncoded)
 $authorLine  /CreationDate ($nowPdfDate)
   /M ($nowPdfDate)
   /P $pageObjNum 0 R
   /Rect [$rectStr]
-  /InkList [ [ $inkPointsStr ] ]
+  /InkList [ $inkListStr ]
   /C [$r $g $b]
   /CA $ca
   /F 4
-  /BS << /W ${stroke.strokeWidth.toStringAsFixed(1)} /S /S >>
+  /BS << /W ${primary.strokeWidth.toStringAsFixed(1)} /S /S >>
   /AP << /N $apObjNum 0 R >>
 >>
 endobj
@@ -1647,12 +1795,114 @@ $xrefStart
     );
   }
 
-  static List<({double x, double y})> _readInkListPoints(
+  /// استخراج معرفات الضربات الأعضاء داخل تعليق مجموعة `/Ink` محفوظ بـ `ink_grp`
+  static Set<String>? _readCesiumGroupMemberIds(String annotBody) {
+    final metaMatch = _cesiumMetaRegex.firstMatch(annotBody);
+    if (metaMatch == null) return null;
+    try {
+      var encoded = metaMatch.group(1)!;
+      final padLen = (4 - (encoded.length % 4)) % 4;
+      if (padLen > 0) {
+        encoded = '$encoded${'=' * padLen}';
+      }
+      final decoded = jsonDecode(utf8.decode(base64Url.decode(encoded)));
+      if (decoded is! Map<String, dynamic> || decoded['k'] != 'ink_grp') {
+        return null;
+      }
+      final items = decoded['items'];
+      if (items is! List) return null;
+      final ids = <String>{};
+      for (final item in items) {
+        if (item is Map<String, dynamic>) {
+          final id = item['id'];
+          if (id is String && id.isNotEmpty) ids.add(id);
+        }
+      }
+      return ids;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// تجميع ضربات القلم في كائنات `/Ink` متماسكة (يدوياً عبر `groupId` ثم تلقائياً حسب التقارب واللون)
+  static List<List<InkStroke>> _groupInkStrokesForExport(
+    List<InkStroke> strokes,
+  ) {
+    if (strokes.isEmpty) return const [];
+
+    final manualGroups = <String, List<InkStroke>>{};
+    final ungrouped = <InkStroke>[];
+
+    for (final s in strokes) {
+      if (s.groupId != null && s.groupId!.isNotEmpty) {
+        manualGroups.putIfAbsent(s.groupId!, () => []).add(s);
+      } else {
+        ungrouped.add(s);
+      }
+    }
+
+    final result = <List<InkStroke>>[...manualGroups.values];
+    if (ungrouped.isEmpty) return result;
+
+    // تجميع تلقائي ذكي للضربات غير المجمّعة يدوياً:
+    // نفس اللون ونفس وضع المزج وشفافية متقاربة ومستطيلات محيطة متقاربة (مثل حروف ونقط الكلمة الواحدة)
+    const double proximityGap = 28.0;
+    final n = ungrouped.length;
+    final parent = List<int>.generate(n, (i) => i);
+
+    int find(int x) {
+      while (parent[x] != x) {
+        parent[x] = parent[parent[x]];
+        x = parent[x];
+      }
+      return x;
+    }
+
+    void union(int a, int b) {
+      final ra = find(a);
+      final rb = find(b);
+      if (ra != rb) parent[rb] = ra;
+    }
+
+    final expandedBoxes = ungrouped
+        .map((s) {
+          final b = s.boundingBox;
+          return Rect.fromLTRB(
+            math.min(b.left, b.right) - proximityGap * 0.5,
+            math.min(b.top, b.bottom) - proximityGap * 0.5,
+            math.max(b.left, b.right) + proximityGap * 0.5,
+            math.max(b.top, b.bottom) + proximityGap * 0.5,
+          );
+        })
+        .toList(growable: false);
+
+    for (int i = 0; i < n; i++) {
+      final si = ungrouped[i];
+      for (int j = i + 1; j < n; j++) {
+        final sj = ungrouped[j];
+        if (si.color.value != sj.color.value) continue;
+        if (si.blendMode != sj.blendMode) continue;
+        if ((si.opacity - sj.opacity).abs() > 0.05) continue;
+        if (expandedBoxes[i].overlaps(expandedBoxes[j])) {
+          union(i, j);
+        }
+      }
+    }
+
+    final autoClusters = <int, List<InkStroke>>{};
+    for (int i = 0; i < n; i++) {
+      autoClusters.putIfAbsent(find(i), () => []).add(ungrouped[i]);
+    }
+    result.addAll(autoClusters.values);
+    return result;
+  }
+
+  static List<List<({double x, double y})>> _readInkListGroups(
     _ParsedPdfDocument doc,
     String annotBody,
   ) {
     final span = _extractTopLevelKeySpan(annotBody, 'InkList');
-    if (span == null) return [];
+    if (span == null) return const [];
     String arrayText = span.value.trim();
     if (!arrayText.startsWith('[')) {
       final refMatch = RegExp(r'^(\d+)\s+\d+\s+R$').firstMatch(arrayText);
@@ -1660,7 +1910,7 @@ $xrefStart
         arrayText = _readObjectBody(doc, int.parse(refMatch.group(1)!)) ?? '';
       }
     }
-    final points = <({double x, double y})>[];
+    final groups = <List<({double x, double y})>>[];
     final subArrays = RegExp(r'\[([^\[\]]+)\]').allMatches(arrayText);
     for (final sub in subArrays) {
       final nums = _pdfNumRegex
@@ -1668,9 +1918,23 @@ $xrefStart
           .map((m) => double.tryParse(m.group(0)!))
           .whereType<double>()
           .toList();
+      final pts = <({double x, double y})>[];
       for (int i = 0; i + 1 < nums.length; i += 2) {
-        points.add((x: nums[i], y: nums[i + 1]));
+        pts.add((x: nums[i], y: nums[i + 1]));
       }
+      groups.add(pts);
+    }
+    return groups;
+  }
+
+  static List<({double x, double y})> _readInkListPoints(
+    _ParsedPdfDocument doc,
+    String annotBody,
+  ) {
+    final groups = _readInkListGroups(doc, annotBody);
+    final points = <({double x, double y})>[];
+    for (final g in groups) {
+      points.addAll(g);
     }
     return points;
   }

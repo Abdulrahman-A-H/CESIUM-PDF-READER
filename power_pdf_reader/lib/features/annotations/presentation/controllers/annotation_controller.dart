@@ -991,6 +991,7 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
           blendMode: stroke.blendMode,
           boundingBox:
               CoordinateConverter.computePdfBoundingBox(unmod, stroke.strokeWidth),
+          groupId: stroke.groupId,
         ),
       );
     }
@@ -1079,6 +1080,7 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
         opacity: s.opacity,
         blendMode: s.blendMode,
         boundingBox: s.boundingBox.shift(pdfDelta),
+        groupId: s.groupId,
       );
     }).toList();
 
@@ -1158,6 +1160,7 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
         opacity: s.opacity,
         blendMode: s.blendMode,
         boundingBox: scaleRect(s.boundingBox),
+        groupId: s.groupId,
       );
     }).toList();
 
@@ -1175,6 +1178,48 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       pdfSyncStatus: state.isReadOnly ? PdfSyncStatus.error : PdfSyncStatus.draftOnly,
     );
     _syncAfterSelectionMutation(prevPending, newPending);
+  }
+
+  /// تجميع الضربات المحددة يدوياً في كائن `/Ink` واحد عند التصدير للـ PDF
+  int groupSelection() {
+    if (state.selectedInkStrokeIds.length < 2) return 0;
+    _pushHistorySnapshot();
+
+    final prevPending = state.pendingDeletedIds;
+    final newGroupId = 'g_${_nextId()}';
+    final newSelectedStrokes = <String>{};
+
+    final updatedStrokes = state.inkStrokes.map((s) {
+      if (!state.selectedInkStrokeIds.contains(s.id)) return s;
+      final newId = _nextId();
+      newSelectedStrokes.add(newId);
+      return InkStroke(
+        id: newId,
+        pageNumber: s.pageNumber,
+        brushType: s.brushType,
+        points: s.points,
+        color: s.color,
+        strokeWidth: s.strokeWidth,
+        opacity: s.opacity,
+        blendMode: s.blendMode,
+        boundingBox: s.boundingBox,
+        groupId: newGroupId,
+      );
+    }).toList();
+
+    final newPending = _computePendingDeletedIds(state.annotations, updatedStrokes);
+
+    state = state.copyWith(
+      inkStrokes: updatedStrokes,
+      pendingDeletedIds: newPending,
+      selectedInkStrokeIds: newSelectedStrokes,
+      isDirty: true,
+      canUndo: true,
+      canRedo: false,
+      pdfSyncStatus: state.isReadOnly ? PdfSyncStatus.error : PdfSyncStatus.draftOnly,
+    );
+    _syncAfterSelectionMutation(prevPending, newPending);
+    return newSelectedStrokes.length;
   }
 
   void deleteSelection() {
@@ -1233,6 +1278,7 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
         opacity: s.opacity,
         blendMode: s.blendMode,
         boundingBox: s.boundingBox,
+        groupId: s.groupId,
       );
     }).toList();
 
@@ -1260,6 +1306,7 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     const offset = Offset(18.0, -18.0);
     final newSelectedAnnots = <String>{};
     final newSelectedStrokes = <String>{};
+    final duplicatedGroupIds = <String, String>{};
 
     final extraAnnots = <PdfAnnotation>[];
     for (final a in state.annotations) {
@@ -1293,6 +1340,9 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
           opacity: s.opacity,
           blendMode: s.blendMode,
           boundingBox: s.boundingBox.shift(offset),
+          groupId: s.groupId != null
+              ? duplicatedGroupIds.putIfAbsent(s.groupId!, () => 'g_${_nextId()}')
+              : null,
         ),
       );
     }

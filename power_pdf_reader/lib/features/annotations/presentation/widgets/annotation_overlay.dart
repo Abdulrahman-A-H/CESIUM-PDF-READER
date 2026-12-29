@@ -1085,7 +1085,8 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
     }
 
     final selBox = _liveNotifier.selectionBox!;
-    const pillWidth = 176.0;
+    final canGroupStrokes = annotState.selectedInkStrokeIds.length >= 2;
+    final pillWidth = canGroupStrokes ? 220.0 : 176.0;
     final double pillLeft = selBox.center.dx - pillWidth * 0.5;
     final double clampedLeft = pillLeft
         .clamp(
@@ -1129,6 +1130,24 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
                     visualDensity: VisualDensity.compact,
                     onPressed: _openSelectionColorSheet,
                   ),
+                  if (canGroupStrokes)
+                    IconButton(
+                      icon: const Icon(Icons.layers_rounded, size: 19, color: Color(0xFF00E676)),
+                      tooltip: 'تجميع الضربات كتعليق واحد',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () {
+                        final count =
+                            ref.read(annotationProvider.notifier).groupSelection();
+                        if (count >= 2 && mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text('تم تجميع $count ضربات كتعليق واحد'),
+                              duration: const Duration(seconds: 2),
+                            ),
+                          );
+                        }
+                      },
+                    ),
                   IconButton(
                     icon: const Icon(Icons.copy_rounded, size: 18, color: Colors.white),
                     tooltip: 'تكرار',

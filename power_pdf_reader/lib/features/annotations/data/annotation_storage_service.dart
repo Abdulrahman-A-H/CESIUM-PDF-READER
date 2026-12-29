@@ -271,6 +271,7 @@ class AnnotationStorageService {
       'points': s.points
           .map((pt) => [pt.x, pt.y, pt.pressure, pt.tilt, pt.timestamp])
           .toList(),
+      if (s.groupId != null) 'groupId': s.groupId,
     };
   }
 
@@ -307,6 +308,7 @@ class AnnotationStorageService {
         opacity: (m['opacity'] as num).toDouble(),
         blendMode: blendMode,
         boundingBox: Rect.fromLTRB(bboxList[0], bboxList[1], bboxList[2], bboxList[3]),
+        groupId: m['groupId'] as String?,
       );
     } catch (_) {
       return null;

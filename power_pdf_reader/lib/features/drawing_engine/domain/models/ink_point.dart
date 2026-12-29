@@ -47,6 +47,7 @@ class InkStroke {
   final double opacity;
   final BlendMode blendMode;
   final Rect boundingBox;
+  final String? groupId;
 
   const InkStroke({
     required this.id,
@@ -58,6 +59,7 @@ class InkStroke {
     required this.opacity,
     required this.blendMode,
     required this.boundingBox,
+    this.groupId,
   });
 
   /// فحص ما إذا كانت نقطة لمس معينة تتقاطع مع هذه الضربة (لاستخدام الممحاة)
