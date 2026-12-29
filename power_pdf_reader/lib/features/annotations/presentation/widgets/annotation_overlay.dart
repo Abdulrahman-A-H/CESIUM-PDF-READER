@@ -41,6 +41,10 @@ class _SelectedStrokeDrawable {
   final double strokeWidth;
   final BlendMode blendMode;
   final bool isStrokeStyle;
+  final Offset? arrowStartTip;
+  final Offset? arrowStartFrom;
+  final Offset? arrowEndTip;
+  final Offset? arrowEndFrom;
 
   const _SelectedStrokeDrawable({
     this.path,
@@ -50,6 +54,10 @@ class _SelectedStrokeDrawable {
     required this.strokeWidth,
     required this.blendMode,
     required this.isStrokeStyle,
+    this.arrowStartTip,
+    this.arrowStartFrom,
+    this.arrowEndTip,
+    this.arrowEndFrom,
   });
 }
 
@@ -70,6 +78,8 @@ class _LiveDrawNotifier extends ChangeNotifier {
   Offset? lineStart;
   Offset? lineEnd;
   double lineAngleDeg = 0.0;
+  bool lineArrowStart = false;
+  bool lineArrowEnd = false;
 
   // لأداة التحديد الحر (Lasso)
   final List<Offset> lassoPoints = [];
@@ -107,6 +117,8 @@ class _LiveDrawNotifier extends ChangeNotifier {
     lineStart = null;
     lineEnd = null;
     lineAngleDeg = 0.0;
+    lineArrowStart = false;
+    lineArrowEnd = false;
     lassoPoints.clear();
     eraserPos = null;
     dragOffset = Offset.zero;
@@ -297,6 +309,31 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
             gap: s.dashGap * scale,
             strokeWidth: s.strokeWidth * scale,
           );
+          Offset? startTip, startFrom, endTip, endFrom;
+          if (s.arrowStart && s.points.length >= 2) {
+            startTip = CoordinateConverter.pdfPointToScreen(
+              pdfPoint: s.points.first.offset,
+              pageSizeOnScreen: widget.pageSizeOnScreen,
+              originalPdfPageSize: widget.originalPdfPageSize,
+            );
+            startFrom = CoordinateConverter.pdfPointToScreen(
+              pdfPoint: s.points[1].offset,
+              pageSizeOnScreen: widget.pageSizeOnScreen,
+              originalPdfPageSize: widget.originalPdfPageSize,
+            );
+          }
+          if (s.arrowEnd && s.points.length >= 2) {
+            endTip = CoordinateConverter.pdfPointToScreen(
+              pdfPoint: s.points.last.offset,
+              pageSizeOnScreen: widget.pageSizeOnScreen,
+              originalPdfPageSize: widget.originalPdfPageSize,
+            );
+            endFrom = CoordinateConverter.pdfPointToScreen(
+              pdfPoint: s.points[s.points.length - 2].offset,
+              pageSizeOnScreen: widget.pageSizeOnScreen,
+              originalPdfPageSize: widget.originalPdfPageSize,
+            );
+          }
           strokeDrawables.add(
             _SelectedStrokeDrawable(
               path: path,
@@ -305,6 +342,10 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
               strokeWidth: s.strokeWidth * scale,
               blendMode: s.blendMode,
               isStrokeStyle: true,
+              arrowStartTip: startTip,
+              arrowStartFrom: startFrom,
+              arrowEndTip: endTip,
+              arrowEndFrom: endFrom,
             ),
           );
         }
@@ -434,6 +475,8 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
         ..lineStart = localPos
         ..lineEnd = localPos
         ..lineAngleDeg = 0.0
+        ..lineArrowStart = state.lineArrowStart
+        ..lineArrowEnd = state.lineArrowEnd
         ..liveInkPath = null
         ..liveDragRect = null
         ..color = state.lineColor
@@ -756,6 +799,8 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
           lineStyle: state.lineStyle,
           dashLength: state.lineDashLength,
           dashGap: state.lineDashGap,
+          arrowStart: state.lineArrowStart,
+          arrowEnd: state.lineArrowEnd,
         );
 
         ref.read(annotationProvider.notifier).addInkStroke(newStroke);
@@ -1473,6 +1518,41 @@ class _CommittedAnnotationsPainter extends CustomPainter {
           ..blendMode = stroke.blendMode;
 
         canvas.drawPath(path, paint);
+
+        if ((stroke.arrowStart || stroke.arrowEnd) && stroke.points.length >= 2) {
+          final arrowPaint = Paint()
+            ..color = stroke.color.withOpacity(stroke.opacity)
+            ..style = PaintingStyle.fill
+            ..isAntiAlias = true
+            ..blendMode = stroke.blendMode;
+          final sw = stroke.strokeWidth * scale;
+          if (stroke.arrowStart) {
+            final tip = CoordinateConverter.pdfPointToScreen(
+              pdfPoint: stroke.points.first.offset,
+              pageSizeOnScreen: pageSizeOnScreen,
+              originalPdfPageSize: originalPdfPageSize,
+            );
+            final from = CoordinateConverter.pdfPointToScreen(
+              pdfPoint: stroke.points[1].offset,
+              pageSizeOnScreen: pageSizeOnScreen,
+              originalPdfPageSize: originalPdfPageSize,
+            );
+            _drawSpearhead(canvas, tip, from, sw, arrowPaint);
+          }
+          if (stroke.arrowEnd) {
+            final tip = CoordinateConverter.pdfPointToScreen(
+              pdfPoint: stroke.points.last.offset,
+              pageSizeOnScreen: pageSizeOnScreen,
+              originalPdfPageSize: originalPdfPageSize,
+            );
+            final from = CoordinateConverter.pdfPointToScreen(
+              pdfPoint: stroke.points[stroke.points.length - 2].offset,
+              pageSizeOnScreen: pageSizeOnScreen,
+              originalPdfPageSize: originalPdfPageSize,
+            );
+            _drawSpearhead(canvas, tip, from, sw, arrowPaint);
+          }
+        }
       } else {
         final path = cachedPaths.putIfAbsent(stroke.id, () {
           final screenPoints = CoordinateConverter.pdfToScreenInkPoints(
@@ -1572,6 +1652,22 @@ class _LiveDrawingPainter extends CustomPainter {
             ..isAntiAlias = true
             ..blendMode = s.blendMode;
           canvas.drawPath(s.path!, p);
+          if (s.arrowStartTip != null && s.arrowStartFrom != null) {
+            final ap = Paint()
+              ..color = s.color.withOpacity(s.opacity)
+              ..style = PaintingStyle.fill
+              ..isAntiAlias = true
+              ..blendMode = s.blendMode;
+            _drawSpearhead(canvas, s.arrowStartTip!, s.arrowStartFrom!, s.strokeWidth, ap);
+          }
+          if (s.arrowEndTip != null && s.arrowEndFrom != null) {
+            final ap = Paint()
+              ..color = s.color.withOpacity(s.opacity)
+              ..style = PaintingStyle.fill
+              ..isAntiAlias = true
+              ..blendMode = s.blendMode;
+            _drawSpearhead(canvas, s.arrowEndTip!, s.arrowEndFrom!, s.strokeWidth, ap);
+          }
         }
       }
 
@@ -1725,6 +1821,20 @@ class _LiveDrawingPainter extends CustomPainter {
         );
       } else {
         canvas.drawLine(start, end, linePaint);
+      }
+
+      if ((end - start).distance >= 4.0 && (notifier.lineArrowStart || notifier.lineArrowEnd)) {
+        final arrowPaint = Paint()
+          ..color = notifier.color.withOpacity(notifier.opacity)
+          ..style = PaintingStyle.fill
+          ..isAntiAlias = true
+          ..blendMode = notifier.blendMode;
+        if (notifier.lineArrowStart) {
+          _drawSpearhead(canvas, start, end, notifier.strokeWidth, arrowPaint);
+        }
+        if (notifier.lineArrowEnd) {
+          _drawSpearhead(canvas, end, start, notifier.strokeWidth, arrowPaint);
+        }
       }
 
       if ((end - start).distance >= 8.0) {
@@ -1909,6 +2019,37 @@ class _LiveDrawingPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _LiveDrawingPainter oldDelegate) =>
       oldDelegate.selectionSignature != selectionSignature;
+}
+
+/// رسم رأس سهم مصمت بشكل رأس الحربة (Spearhead / Barbed Arrowhead)
+void _drawSpearhead(
+  Canvas canvas,
+  Offset tip,
+  Offset from,
+  double strokeWidth,
+  Paint paint,
+) {
+  final dx = tip.dx - from.dx;
+  final dy = tip.dy - from.dy;
+  final dist = math.sqrt(dx * dx + dy * dy);
+  if (dist < 1e-3) return;
+  final ux = dx / dist;
+  final uy = dy / dist;
+  final px = -uy;
+  final py = ux;
+
+  final len = math.max(10.0, strokeWidth * 4.5);
+  final hw = len * 0.44;
+  final notch = len * 0.72;
+
+  final path = Path()
+    ..moveTo(tip.dx, tip.dy)
+    ..lineTo(tip.dx - ux * len + px * hw, tip.dy - uy * len + py * hw)
+    ..lineTo(tip.dx - ux * notch, tip.dy - uy * notch)
+    ..lineTo(tip.dx - ux * len - px * hw, tip.dy - uy * len - py * hw)
+    ..close();
+
+  canvas.drawPath(path, paint);
 }
 
 /// تحويل مسار حبر متصل إلى مسار متقطع بحواف دائرية أو منقّط عبر PathMetrics

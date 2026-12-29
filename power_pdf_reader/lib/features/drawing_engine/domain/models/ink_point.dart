@@ -58,6 +58,8 @@ class InkStroke {
   final StrokeLineStyle lineStyle;
   final double dashLength;
   final double dashGap;
+  final bool arrowStart;
+  final bool arrowEnd;
 
   const InkStroke({
     required this.id,
@@ -73,6 +75,8 @@ class InkStroke {
     this.lineStyle = StrokeLineStyle.solid,
     this.dashLength = 8.0,
     this.dashGap = 6.0,
+    this.arrowStart = false,
+    this.arrowEnd = false,
   });
 
   /// فحص ما إذا كانت نقطة لمس معينة تتقاطع مع هذه الضربة (لاستخدام الممحاة)

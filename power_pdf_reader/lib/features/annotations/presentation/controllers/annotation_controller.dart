@@ -65,6 +65,8 @@ class AnnotationState {
   final StrokeLineStyle lineStyle;
   final double lineDashLength;
   final double lineDashGap;
+  final bool lineArrowStart;
+  final bool lineArrowEnd;
   final Color highlighterColor;
   final double highlighterOpacity;
   final Color activeColor;
@@ -110,6 +112,8 @@ class AnnotationState {
     this.lineStyle = StrokeLineStyle.solid,
     this.lineDashLength = 8.0,
     this.lineDashGap = 6.0,
+    this.lineArrowStart = false,
+    this.lineArrowEnd = false,
     this.highlighterColor = const Color(0xFFFFEB3B),
     this.highlighterOpacity = 0.45,
     this.activeColor = const Color(0xFF1E88E5),
@@ -172,6 +176,8 @@ class AnnotationState {
     StrokeLineStyle? lineStyle,
     double? lineDashLength,
     double? lineDashGap,
+    bool? lineArrowStart,
+    bool? lineArrowEnd,
     Color? highlighterColor,
     double? highlighterOpacity,
     Color? activeColor,
@@ -221,6 +227,8 @@ class AnnotationState {
       lineStyle: lineStyle ?? this.lineStyle,
       lineDashLength: lineDashLength ?? this.lineDashLength,
       lineDashGap: lineDashGap ?? this.lineDashGap,
+      lineArrowStart: lineArrowStart ?? this.lineArrowStart,
+      lineArrowEnd: lineArrowEnd ?? this.lineArrowEnd,
       highlighterColor: highlighterColor ?? this.highlighterColor,
       highlighterOpacity: highlighterOpacity ?? this.highlighterOpacity,
       activeColor: activeColor ?? this.activeColor,
@@ -273,6 +281,8 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
   static const String _keyLineStyle = 'cesium_tool_settings_v1_line_style';
   static const String _keyLineDashLength = 'cesium_tool_settings_v1_line_dash_length';
   static const String _keyLineDashGap = 'cesium_tool_settings_v1_line_dash_gap';
+  static const String _keyLineArrowStart = 'cesium_tool_settings_v1_line_arrow_start';
+  static const String _keyLineArrowEnd = 'cesium_tool_settings_v1_line_arrow_end';
   static const String _keyHighlighterColor = 'cesium_tool_settings_v1_highlighter_color';
   static const String _keyHighlighterOpacity = 'cesium_tool_settings_v1_highlighter_opacity';
   static const String _keyBlendMode = 'cesium_tool_settings_v1_blend_mode';
@@ -402,6 +412,18 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
               ? state.lineDashGap
               : savedLineDashGap.clamp(2.0, 24.0).toDouble();
 
+      final savedLineArrowStart = prefs.getBool(_keyLineArrowStart);
+      final lineArrowStart =
+          modified.contains(_keyLineArrowStart) || savedLineArrowStart == null
+              ? state.lineArrowStart
+              : savedLineArrowStart;
+
+      final savedLineArrowEnd = prefs.getBool(_keyLineArrowEnd);
+      final lineArrowEnd =
+          modified.contains(_keyLineArrowEnd) || savedLineArrowEnd == null
+              ? state.lineArrowEnd
+              : savedLineArrowEnd;
+
       final highlighterColorInt = prefs.getInt(_keyHighlighterColor);
       final highlighterColor =
           modified.contains(_keyHighlighterColor) || highlighterColorInt == null
@@ -468,6 +490,8 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
         lineStyle: lineStyle,
         lineDashLength: lineDashLength,
         lineDashGap: lineDashGap,
+        lineArrowStart: lineArrowStart,
+        lineArrowEnd: lineArrowEnd,
         highlighterColor: highlighterColor,
         highlighterOpacity: highlighterOpacity,
         activeColor: isHighlighterTool
@@ -1058,6 +1082,16 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     unawaited(_saveSetting(_keyLineDashGap, (p) => p.setDouble(_keyLineDashGap, clamped)));
   }
 
+  void setLineArrowStart(bool enabled) {
+    state = state.copyWith(lineArrowStart: enabled);
+    unawaited(_saveSetting(_keyLineArrowStart, (p) => p.setBool(_keyLineArrowStart, enabled)));
+  }
+
+  void setLineArrowEnd(bool enabled) {
+    state = state.copyWith(lineArrowEnd: enabled);
+    unawaited(_saveSetting(_keyLineArrowEnd, (p) => p.setBool(_keyLineArrowEnd, enabled)));
+  }
+
   void setHighlighterColor(Color color) {
     state = state.copyWith(
       highlighterColor: color,
@@ -1331,7 +1365,8 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
 
     final minPoints = stroke.brushType == BrushType.ballpoint ? 1 : 2;
     final result = <InkStroke>[];
-    for (final chain in chains) {
+    for (int ci = 0; ci < chains.length; ci++) {
+      final chain = chains[ci];
       if (chain.length < minPoints) continue;
       final unmod = List<InkPoint>.unmodifiable(chain);
       result.add(
@@ -1350,6 +1385,8 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
           lineStyle: stroke.lineStyle,
           dashLength: stroke.dashLength,
           dashGap: stroke.dashGap,
+          arrowStart: stroke.arrowStart && ci == 0,
+          arrowEnd: stroke.arrowEnd && ci == chains.length - 1,
         ),
       );
     }
@@ -1442,6 +1479,8 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
         lineStyle: s.lineStyle,
         dashLength: s.dashLength,
         dashGap: s.dashGap,
+        arrowStart: s.arrowStart,
+        arrowEnd: s.arrowEnd,
       );
     }).toList();
 
@@ -1525,6 +1564,8 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
         lineStyle: s.lineStyle,
         dashLength: s.dashLength,
         dashGap: s.dashGap,
+        arrowStart: s.arrowStart,
+        arrowEnd: s.arrowEnd,
       );
     }).toList();
 
@@ -1571,6 +1612,8 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
         lineStyle: s.lineStyle,
         dashLength: s.dashLength,
         dashGap: s.dashGap,
+        arrowStart: s.arrowStart,
+        arrowEnd: s.arrowEnd,
       );
     }).toList();
 
@@ -1649,6 +1692,8 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
         lineStyle: s.lineStyle,
         dashLength: s.dashLength,
         dashGap: s.dashGap,
+        arrowStart: s.arrowStart,
+        arrowEnd: s.arrowEnd,
       );
     }).toList();
 
@@ -1716,6 +1761,8 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
           lineStyle: s.lineStyle,
           dashLength: s.dashLength,
           dashGap: s.dashGap,
+          arrowStart: s.arrowStart,
+          arrowEnd: s.arrowEnd,
         ),
       );
     }

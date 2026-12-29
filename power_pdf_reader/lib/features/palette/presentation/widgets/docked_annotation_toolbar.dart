@@ -178,12 +178,16 @@ class DockedAnnotationToolbar extends ConsumerWidget {
         lineStyle: state.lineStyle,
         dashLength: state.lineDashLength,
         dashGap: state.lineDashGap,
+        arrowStart: state.lineArrowStart,
+        arrowEnd: state.lineArrowEnd,
         onSnapModeChanged: notifier.setLineSnapMode,
         onColorChanged: notifier.setLineColor,
         onThicknessChanged: notifier.setLineThickness,
         onLineStyleChanged: notifier.setLineStyle,
         onDashLengthChanged: notifier.setLineDashLength,
         onDashGapChanged: notifier.setLineDashGap,
+        onArrowStartChanged: notifier.setLineArrowStart,
+        onArrowEndChanged: notifier.setLineArrowEnd,
         onClose: () => ref.read(openToolPanelProvider.notifier).state = null,
       );
     } else if (openPanel == AnnotationType.highlightRect) {
@@ -692,12 +696,16 @@ class _LineOptionsPanel extends ConsumerWidget {
   final StrokeLineStyle lineStyle;
   final double dashLength;
   final double dashGap;
+  final bool arrowStart;
+  final bool arrowEnd;
   final ValueChanged<LineSnapMode> onSnapModeChanged;
   final ValueChanged<Color> onColorChanged;
   final ValueChanged<double> onThicknessChanged;
   final ValueChanged<StrokeLineStyle> onLineStyleChanged;
   final ValueChanged<double> onDashLengthChanged;
   final ValueChanged<double> onDashGapChanged;
+  final ValueChanged<bool> onArrowStartChanged;
+  final ValueChanged<bool> onArrowEndChanged;
   final VoidCallback onClose;
 
   static const _quickSizes = [1.5, 2.5, 4.5, 7.5];
@@ -709,12 +717,16 @@ class _LineOptionsPanel extends ConsumerWidget {
     required this.lineStyle,
     required this.dashLength,
     required this.dashGap,
+    required this.arrowStart,
+    required this.arrowEnd,
     required this.onSnapModeChanged,
     required this.onColorChanged,
     required this.onThicknessChanged,
     required this.onLineStyleChanged,
     required this.onDashLengthChanged,
     required this.onDashGapChanged,
+    required this.onArrowStartChanged,
+    required this.onArrowEndChanged,
     required this.onClose,
   });
 
@@ -764,6 +776,8 @@ class _LineOptionsPanel extends ConsumerWidget {
                       lineStyle: lineStyle,
                       dashLength: dashLength,
                       dashGap: dashGap,
+                      arrowStart: arrowStart,
+                      arrowEnd: arrowEnd,
                     ),
                   ),
                 ),
@@ -887,13 +901,15 @@ class _LineOptionsPanel extends ConsumerWidget {
           ),
           const SizedBox(height: 8),
 
-          // نمط الخط (متصل / متقطع بحواف دائرية فقط)
-          Row(
+          // نمط الخط (متصل / متقطع بحواف دائرية فقط) + رؤوس الأسهم (بداية / نهاية)
+          Wrap(
+            spacing: 6,
+            runSpacing: 4,
             children: [
               for (final entry in const [
                 (StrokeLineStyle.solid, 'متصل'),
                 (StrokeLineStyle.dashed, 'متقطع'),
-              ]) ...[
+              ])
                 ChoiceChip(
                   label: Text(
                     entry.$2,
@@ -909,8 +925,38 @@ class _LineOptionsPanel extends ConsumerWidget {
                   visualDensity: VisualDensity.compact,
                   onSelected: (_) => onLineStyleChanged(entry.$1),
                 ),
-                const SizedBox(width: 6),
-              ],
+              FilterChip(
+                label: Text(
+                  'سهم بداية',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                    color: arrowStart ? Colors.black : Colors.white70,
+                  ),
+                ),
+                selected: arrowStart,
+                selectedColor: Colors.amber,
+                checkmarkColor: Colors.black,
+                backgroundColor: const Color(0xFF333333),
+                visualDensity: VisualDensity.compact,
+                onSelected: onArrowStartChanged,
+              ),
+              FilterChip(
+                label: Text(
+                  'سهم نهاية',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                    color: arrowEnd ? Colors.black : Colors.white70,
+                  ),
+                ),
+                selected: arrowEnd,
+                selectedColor: Colors.amber,
+                checkmarkColor: Colors.black,
+                backgroundColor: const Color(0xFF333333),
+                visualDensity: VisualDensity.compact,
+                onSelected: onArrowEndChanged,
+              ),
             ],
           ),
 
@@ -1069,6 +1115,8 @@ class _PenOptionsPanel extends ConsumerWidget {
                       lineStyle: lineStyle,
                       dashLength: dashLength,
                       dashGap: dashGap,
+                      arrowStart: arrowStart,
+                      arrowEnd: arrowEnd,
                     ),
                   ),
                 ),
@@ -1279,6 +1327,8 @@ class _PenLinePreviewPainter extends CustomPainter {
   final StrokeLineStyle lineStyle;
   final double dashLength;
   final double dashGap;
+  final bool arrowStart;
+  final bool arrowEnd;
 
   const _PenLinePreviewPainter({
     required this.color,
@@ -1286,7 +1336,29 @@ class _PenLinePreviewPainter extends CustomPainter {
     required this.lineStyle,
     required this.dashLength,
     required this.dashGap,
+    this.arrowStart = false,
+    this.arrowEnd = false,
   });
+
+  static void _drawPreviewSpearhead(
+    Canvas canvas,
+    double tipX,
+    double cy,
+    double dir,
+    double thickness,
+    Paint paint,
+  ) {
+    final len = math.max(8.0, thickness * 3.0).clamp(8.0, 14.0).toDouble();
+    final hw = len * 0.44;
+    final notch = len * 0.72;
+    final path = Path()
+      ..moveTo(tipX, cy)
+      ..lineTo(tipX - dir * len, cy - hw)
+      ..lineTo(tipX - dir * notch, cy)
+      ..lineTo(tipX - dir * len, cy + hw)
+      ..close();
+    canvas.drawPath(path, paint);
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1298,19 +1370,34 @@ class _PenLinePreviewPainter extends CustomPainter {
       ..strokeCap = StrokeCap.round
       ..isAntiAlias = true;
 
+    final startX = arrowStart ? 4.0 : 0.0;
+    final endXLimit = arrowEnd ? size.width - 4.0 : size.width;
+
     if (lineStyle == StrokeLineStyle.solid) {
-      canvas.drawLine(Offset(0, cy), Offset(size.width, cy), paint);
-      return;
+      canvas.drawLine(Offset(startX, cy), Offset(endXLimit, cy), paint);
+    } else {
+      final segLen = lineStyle == StrokeLineStyle.dotted ? 0.01 : dashLength;
+      final step = segLen + dashGap + thickness;
+      double x = startX + thickness * 0.5;
+      final maxX = endXLimit - thickness * 0.5;
+      while (x <= maxX) {
+        final endX = math.min(x + segLen, maxX);
+        canvas.drawLine(Offset(x, cy), Offset(endX, cy), paint);
+        x += step;
+      }
     }
 
-    final segLen = lineStyle == StrokeLineStyle.dotted ? 0.01 : dashLength;
-    final step = segLen + dashGap + thickness;
-    double x = thickness * 0.5;
-    final maxX = size.width - thickness * 0.5;
-    while (x <= maxX) {
-      final endX = math.min(x + segLen, maxX);
-      canvas.drawLine(Offset(x, cy), Offset(endX, cy), paint);
-      x += step;
+    if (arrowStart || arrowEnd) {
+      final arrowPaint = Paint()
+        ..color = color
+        ..style = PaintingStyle.fill
+        ..isAntiAlias = true;
+      if (arrowStart) {
+        _drawPreviewSpearhead(canvas, 0.0, cy, -1.0, thickness, arrowPaint);
+      }
+      if (arrowEnd) {
+        _drawPreviewSpearhead(canvas, size.width, cy, 1.0, thickness, arrowPaint);
+      }
     }
   }
 
@@ -1320,7 +1407,9 @@ class _PenLinePreviewPainter extends CustomPainter {
       oldDelegate.thickness != thickness ||
       oldDelegate.lineStyle != lineStyle ||
       oldDelegate.dashLength != dashLength ||
-      oldDelegate.dashGap != dashGap;
+      oldDelegate.dashGap != dashGap ||
+      oldDelegate.arrowStart != arrowStart ||
+      oldDelegate.arrowEnd != arrowEnd;
 }
 
 /// لوحة خيارات التظليل المستطيل (اللون + Blend Mode + الشفافية)

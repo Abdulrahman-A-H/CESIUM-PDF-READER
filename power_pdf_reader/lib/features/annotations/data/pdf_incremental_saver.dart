@@ -229,6 +229,8 @@ class PdfIncrementalSaver {
                           ),
                           dashLength: (item['dl'] as num?)?.toDouble() ?? 8.0,
                           dashGap: (item['dg'] as num?)?.toDouble() ?? 6.0,
+                          arrowStart: item['as'] == true,
+                          arrowEnd: item['ae'] == true,
                         ),
                       );
                       parsedCount++;
@@ -330,6 +332,8 @@ class PdfIncrementalSaver {
                         ),
                         dashLength: (decoded['dl'] as num?)?.toDouble() ?? 8.0,
                         dashGap: (decoded['dg'] as num?)?.toDouble() ?? 6.0,
+                        arrowStart: decoded['as'] == true,
+                        arrowEnd: decoded['ae'] == true,
                       ),
                     );
                   }
@@ -1376,7 +1380,10 @@ endobj
         }
 
         final primary = group.first;
-        final pad = math.max(2.0, maxStrokeW);
+        final hasArrow = group.any((s) => s.arrowStart || s.arrowEnd);
+        final arrowPad =
+            hasArrow ? math.max(10.0, maxStrokeW * 4.5) * 0.6 : 0.0;
+        final pad = math.max(2.0, math.max(maxStrokeW, arrowPad));
         final llx = minX - pad;
         final lly = minY - pad;
         final urx = maxX + pad;
@@ -1465,6 +1472,8 @@ endobj
             inkMeta['dl'] = stroke.dashLength;
             inkMeta['dg'] = stroke.dashGap;
           }
+          if (stroke.arrowStart) inkMeta['as'] = true;
+          if (stroke.arrowEnd) inkMeta['ae'] = true;
           metaEncoded = _encodeCesiumMeta(inkMeta);
         } else {
           final gid = primary.groupId ?? primary.id;
@@ -1490,6 +1499,8 @@ endobj
               item['dl'] = stroke.dashLength;
               item['dg'] = stroke.dashGap;
             }
+            if (stroke.arrowStart) item['as'] = true;
+            if (stroke.arrowEnd) item['ae'] = true;
             return item;
           }).toList();
           metaEncoded = _encodeCesiumMeta({
@@ -1630,6 +1641,37 @@ $xrefStart
     return builder.toBytes();
   }
 
+  /// رسم رأس سهم مصمت بشكل رأس الحربة داخل محتوى PDF
+  static void _writePdfSpearhead(
+    StringBuffer sb,
+    Offset tip,
+    Offset from,
+    double strokeWidth,
+  ) {
+    final dx = tip.dx - from.dx;
+    final dy = tip.dy - from.dy;
+    final dist = math.sqrt(dx * dx + dy * dy);
+    if (dist < 1e-3) return;
+    final ux = dx / dist;
+    final uy = dy / dist;
+    final px = -uy;
+    final py = ux;
+
+    final len = math.max(10.0, strokeWidth * 4.5);
+    final hw = len * 0.44;
+    final notch = len * 0.72;
+
+    final left = Offset(tip.dx - ux * len + px * hw, tip.dy - uy * len + py * hw);
+    final back = Offset(tip.dx - ux * notch, tip.dy - uy * notch);
+    final right = Offset(tip.dx - ux * len - px * hw, tip.dy - uy * len - py * hw);
+
+    sb.writeln('${tip.dx.toStringAsFixed(2)} ${tip.dy.toStringAsFixed(2)} m');
+    sb.writeln('${left.dx.toStringAsFixed(2)} ${left.dy.toStringAsFixed(2)} l');
+    sb.writeln('${back.dx.toStringAsFixed(2)} ${back.dy.toStringAsFixed(2)} l');
+    sb.writeln('${right.dx.toStringAsFixed(2)} ${right.dy.toStringAsFixed(2)} l');
+    sb.writeln('h\nf');
+  }
+
   /// توليد مسار الحبر المتغير السماكة داخل الـ Form XObject ليظهر مطابقاً للوحة الرسم في جميع القارئات
   static String _buildInkAppearanceContent({
     required InkStroke stroke,
@@ -1665,7 +1707,21 @@ $xrefStart
       }
 
       final last = Offset(pts.last.x - originX, pts.last.y - originY);
-      sb.writeln('${last.dx.toStringAsFixed(2)} ${last.dy.toStringAsFixed(2)} l\nS\nQ');
+      sb.writeln('${last.dx.toStringAsFixed(2)} ${last.dy.toStringAsFixed(2)} l\nS');
+      if (stroke.arrowStart || stroke.arrowEnd) {
+        sb.writeln('$r $g $b rg');
+        if (stroke.arrowStart) {
+          final tip = Offset(pts.first.x - originX, pts.first.y - originY);
+          final from = Offset(pts[1].x - originX, pts[1].y - originY);
+          _writePdfSpearhead(sb, tip, from, stroke.strokeWidth);
+        }
+        if (stroke.arrowEnd) {
+          final tip = Offset(pts.last.x - originX, pts.last.y - originY);
+          final from = Offset(pts[pts.length - 2].x - originX, pts[pts.length - 2].y - originY);
+          _writePdfSpearhead(sb, tip, from, stroke.strokeWidth);
+        }
+      }
+      sb.writeln('Q');
       return sb.toString();
     }
 

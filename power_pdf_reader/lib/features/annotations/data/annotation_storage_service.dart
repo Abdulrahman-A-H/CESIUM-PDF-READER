@@ -277,6 +277,8 @@ class AnnotationStorageService {
         'dashLength': s.dashLength,
         'dashGap': s.dashGap,
       },
+      if (s.arrowStart) 'arrowStart': true,
+      if (s.arrowEnd) 'arrowEnd': true,
     };
   }
 
@@ -320,6 +322,8 @@ class AnnotationStorageService {
         ),
         dashLength: (m['dashLength'] as num?)?.toDouble() ?? 8.0,
         dashGap: (m['dashGap'] as num?)?.toDouble() ?? 6.0,
+        arrowStart: m['arrowStart'] == true,
+        arrowEnd: m['arrowEnd'] == true,
       );
     } catch (_) {
       return null;
