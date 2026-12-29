@@ -19,6 +19,13 @@ enum EraserMode {
   pixel,
 }
 
+/// وضع تثبيت زاوية أداة الخط المستقيم
+enum LineSnapMode {
+  orthogonal, // الاتجاهات الأربعة الرئيسية: 0°، 90°، 180°، 270°
+  diagonal45, // مضاعفات 45°: 0°، 45°، 90°، 135°، 180°، 225°، 270°، 315°
+  free,       // رسم حر بأي درجة ميل
+}
+
 /// حالة مزامنة التعديلات مع ملف الـ PDF الفعلي على القرص
 enum PdfSyncStatus {
   idle,
@@ -52,6 +59,12 @@ class AnnotationState {
   final StrokeLineStyle penLineStyle;
   final double penDashLength;
   final double penDashGap;
+  final LineSnapMode lineSnapMode;
+  final Color lineColor;
+  final double lineThickness;
+  final StrokeLineStyle lineStyle;
+  final double lineDashLength;
+  final double lineDashGap;
   final Color highlighterColor;
   final double highlighterOpacity;
   final Color activeColor;
@@ -91,6 +104,12 @@ class AnnotationState {
     this.penLineStyle = StrokeLineStyle.solid,
     this.penDashLength = 8.0,
     this.penDashGap = 6.0,
+    this.lineSnapMode = LineSnapMode.orthogonal,
+    this.lineColor = const Color(0xFFE53935),
+    this.lineThickness = 2.5,
+    this.lineStyle = StrokeLineStyle.solid,
+    this.lineDashLength = 8.0,
+    this.lineDashGap = 6.0,
     this.highlighterColor = const Color(0xFFFFEB3B),
     this.highlighterOpacity = 0.45,
     this.activeColor = const Color(0xFF1E88E5),
@@ -120,6 +139,7 @@ class AnnotationState {
 
   bool get isDrawingActive => activeTool != null;
   bool get isLassoActive => activeTool == AnnotationType.lasso;
+  bool get isLineToolActive => activeTool == AnnotationType.line;
   bool get hasSelection =>
       selectedAnnotationIds.isNotEmpty || selectedInkStrokeIds.isNotEmpty;
   bool get isInkDrawingActive =>
@@ -146,6 +166,12 @@ class AnnotationState {
     StrokeLineStyle? penLineStyle,
     double? penDashLength,
     double? penDashGap,
+    LineSnapMode? lineSnapMode,
+    Color? lineColor,
+    double? lineThickness,
+    StrokeLineStyle? lineStyle,
+    double? lineDashLength,
+    double? lineDashGap,
     Color? highlighterColor,
     double? highlighterOpacity,
     Color? activeColor,
@@ -189,6 +215,12 @@ class AnnotationState {
       penLineStyle: penLineStyle ?? this.penLineStyle,
       penDashLength: penDashLength ?? this.penDashLength,
       penDashGap: penDashGap ?? this.penDashGap,
+      lineSnapMode: lineSnapMode ?? this.lineSnapMode,
+      lineColor: lineColor ?? this.lineColor,
+      lineThickness: lineThickness ?? this.lineThickness,
+      lineStyle: lineStyle ?? this.lineStyle,
+      lineDashLength: lineDashLength ?? this.lineDashLength,
+      lineDashGap: lineDashGap ?? this.lineDashGap,
       highlighterColor: highlighterColor ?? this.highlighterColor,
       highlighterOpacity: highlighterOpacity ?? this.highlighterOpacity,
       activeColor: activeColor ?? this.activeColor,
@@ -235,6 +267,12 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
   static const String _keyPenLineStyle = 'cesium_tool_settings_v1_pen_line_style';
   static const String _keyPenDashLength = 'cesium_tool_settings_v1_pen_dash_length';
   static const String _keyPenDashGap = 'cesium_tool_settings_v1_pen_dash_gap';
+  static const String _keyLineSnapMode = 'cesium_tool_settings_v1_line_snap_mode';
+  static const String _keyLineColor = 'cesium_tool_settings_v1_line_color';
+  static const String _keyLineThickness = 'cesium_tool_settings_v1_line_thickness';
+  static const String _keyLineStyle = 'cesium_tool_settings_v1_line_style';
+  static const String _keyLineDashLength = 'cesium_tool_settings_v1_line_dash_length';
+  static const String _keyLineDashGap = 'cesium_tool_settings_v1_line_dash_gap';
   static const String _keyHighlighterColor = 'cesium_tool_settings_v1_highlighter_color';
   static const String _keyHighlighterOpacity = 'cesium_tool_settings_v1_highlighter_opacity';
   static const String _keyBlendMode = 'cesium_tool_settings_v1_blend_mode';
@@ -326,6 +364,44 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
               ? state.penDashGap
               : savedDashGap.clamp(2.0, 24.0).toDouble();
 
+      final lineSnapMode = modified.contains(_keyLineSnapMode)
+          ? state.lineSnapMode
+          : (_enumByName(
+                  LineSnapMode.values, prefs.getString(_keyLineSnapMode)) ??
+              state.lineSnapMode);
+
+      final lineColorInt = prefs.getInt(_keyLineColor);
+      final lineColor = modified.contains(_keyLineColor) || lineColorInt == null
+          ? state.lineColor
+          : Color(lineColorInt);
+
+      final savedLineThickness = prefs.getDouble(_keyLineThickness);
+      final lineThickness =
+          modified.contains(_keyLineThickness) || savedLineThickness == null
+              ? state.lineThickness
+              : savedLineThickness.clamp(0.8, 14.0).toDouble();
+
+      final rawLineStyle = modified.contains(_keyLineStyle)
+          ? state.lineStyle
+          : (_enumByName(
+                  StrokeLineStyle.values, prefs.getString(_keyLineStyle)) ??
+              state.lineStyle);
+      final lineStyle = rawLineStyle == StrokeLineStyle.dashed
+          ? StrokeLineStyle.dashed
+          : StrokeLineStyle.solid;
+
+      final savedLineDashLength = prefs.getDouble(_keyLineDashLength);
+      final lineDashLength =
+          modified.contains(_keyLineDashLength) || savedLineDashLength == null
+              ? state.lineDashLength
+              : savedLineDashLength.clamp(2.0, 28.0).toDouble();
+
+      final savedLineDashGap = prefs.getDouble(_keyLineDashGap);
+      final lineDashGap =
+          modified.contains(_keyLineDashGap) || savedLineDashGap == null
+              ? state.lineDashGap
+              : savedLineDashGap.clamp(2.0, 24.0).toDouble();
+
       final highlighterColorInt = prefs.getInt(_keyHighlighterColor);
       final highlighterColor =
           modified.contains(_keyHighlighterColor) || highlighterColorInt == null
@@ -369,12 +445,16 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
 
       final isHighlighterTool = activeTool == AnnotationType.highlightRect ||
           activeTool == AnnotationType.boxShape;
+      final isLineTool = activeTool == AnnotationType.line;
 
       state = state.copyWith(
         activeTool: activeTool,
         clearActiveTool: clearActiveTool,
         lastStylusTool: lastStylusTool,
-        activeBrush: activeTool == null || activeTool == AnnotationType.lasso || isHighlighterTool
+        activeBrush: activeTool == null ||
+                activeTool == AnnotationType.lasso ||
+                isHighlighterTool ||
+                isLineTool
             ? state.activeBrush
             : _brushForTool(activeTool),
         penColor: penColor,
@@ -382,9 +462,17 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
         penLineStyle: penLineStyle,
         penDashLength: penDashLength,
         penDashGap: penDashGap,
+        lineSnapMode: lineSnapMode,
+        lineColor: lineColor,
+        lineThickness: lineThickness,
+        lineStyle: lineStyle,
+        lineDashLength: lineDashLength,
+        lineDashGap: lineDashGap,
         highlighterColor: highlighterColor,
         highlighterOpacity: highlighterOpacity,
-        activeColor: isHighlighterTool ? highlighterColor : penColor,
+        activeColor: isHighlighterTool
+            ? highlighterColor
+            : (isLineTool ? lineColor : penColor),
         activeOpacity: isHighlighterTool ? highlighterOpacity : 1.0,
         activeBlendMode: activeBlendMode,
         strokeSizeMultiplier: strokeSizeMultiplier,
@@ -843,6 +931,19 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       return;
     }
 
+    if (tool == AnnotationType.line) {
+      state = state.copyWith(
+        activeTool: AnnotationType.line,
+        lastStylusTool: AnnotationType.line,
+        activeColor: state.lineColor,
+        activeOpacity: 1.0,
+        clearSelection: true,
+      );
+      unawaited(_saveSetting(_keyActiveTool, (p) => p.setString(_keyActiveTool, tool.name)));
+      unawaited(_saveSetting(_keyLastStylusTool, (p) => p.setString(_keyLastStylusTool, tool.name)));
+      return;
+    }
+
     if (tool == AnnotationType.highlightRect || tool == AnnotationType.boxShape) {
       state = state.copyWith(
         activeTool: tool,
@@ -880,6 +981,8 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     if (state.activeTool == AnnotationType.highlightRect ||
         state.activeTool == AnnotationType.boxShape) {
       setHighlighterColor(color);
+    } else if (state.activeTool == AnnotationType.line) {
+      setLineColor(color);
     } else {
       setPenColor(color);
     }
@@ -914,6 +1017,45 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     final clamped = gap.clamp(2.0, 24.0).toDouble();
     state = state.copyWith(penDashGap: clamped);
     unawaited(_saveSetting(_keyPenDashGap, (p) => p.setDouble(_keyPenDashGap, clamped)));
+  }
+
+  void setLineSnapMode(LineSnapMode mode) {
+    state = state.copyWith(lineSnapMode: mode);
+    unawaited(_saveSetting(_keyLineSnapMode, (p) => p.setString(_keyLineSnapMode, mode.name)));
+  }
+
+  void setLineColor(Color color) {
+    state = state.copyWith(
+      lineColor: color,
+      activeColor: state.isLineToolActive ? color : state.activeColor,
+    );
+    unawaited(_saveSetting(_keyLineColor, (p) => p.setInt(_keyLineColor, color.value)));
+  }
+
+  void setLineThickness(double thickness) {
+    final clamped = thickness.clamp(0.8, 14.0).toDouble();
+    state = state.copyWith(lineThickness: clamped);
+    unawaited(_saveSetting(_keyLineThickness, (p) => p.setDouble(_keyLineThickness, clamped)));
+  }
+
+  void setLineStyle(StrokeLineStyle style) {
+    final normalized = style == StrokeLineStyle.dashed
+        ? StrokeLineStyle.dashed
+        : StrokeLineStyle.solid;
+    state = state.copyWith(lineStyle: normalized);
+    unawaited(_saveSetting(_keyLineStyle, (p) => p.setString(_keyLineStyle, normalized.name)));
+  }
+
+  void setLineDashLength(double length) {
+    final clamped = length.clamp(2.0, 28.0).toDouble();
+    state = state.copyWith(lineDashLength: clamped);
+    unawaited(_saveSetting(_keyLineDashLength, (p) => p.setDouble(_keyLineDashLength, clamped)));
+  }
+
+  void setLineDashGap(double gap) {
+    final clamped = gap.clamp(2.0, 24.0).toDouble();
+    state = state.copyWith(lineDashGap: clamped);
+    unawaited(_saveSetting(_keyLineDashGap, (p) => p.setDouble(_keyLineDashGap, clamped)));
   }
 
   void setHighlighterColor(Color color) {

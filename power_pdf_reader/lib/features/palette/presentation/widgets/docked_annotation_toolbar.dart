@@ -170,6 +170,22 @@ class DockedAnnotationToolbar extends ConsumerWidget {
         onDashGapChanged: notifier.setPenDashGap,
         onClose: () => ref.read(openToolPanelProvider.notifier).state = null,
       );
+    } else if (openPanel == AnnotationType.line) {
+      optionsPanel = _LineOptionsPanel(
+        snapMode: state.lineSnapMode,
+        color: state.lineColor,
+        thickness: state.lineThickness,
+        lineStyle: state.lineStyle,
+        dashLength: state.lineDashLength,
+        dashGap: state.lineDashGap,
+        onSnapModeChanged: notifier.setLineSnapMode,
+        onColorChanged: notifier.setLineColor,
+        onThicknessChanged: notifier.setLineThickness,
+        onLineStyleChanged: notifier.setLineStyle,
+        onDashLengthChanged: notifier.setLineDashLength,
+        onDashGapChanged: notifier.setLineDashGap,
+        onClose: () => ref.read(openToolPanelProvider.notifier).state = null,
+      );
     } else if (openPanel == AnnotationType.highlightRect) {
       optionsPanel = _HighlighterOptionsPanel(
         color: state.highlighterColor,
@@ -248,6 +264,23 @@ class DockedAnnotationToolbar extends ConsumerWidget {
                 isPanelOpen: openPanel == AnnotationType.ballpoint,
                 isAtTop: isAtTop,
                 onTap: () => toggleToolWithPanel(AnnotationType.ballpoint),
+              ),
+              const SizedBox(width: 6),
+
+              // 3.5. أداة الخط المستقيم المستقلة (90° / 45° / حر)
+              _ToolBadgeButton(
+                icon: Icons.horizontal_rule_rounded,
+                label: 'خط',
+                badgeColor: state.lineColor,
+                subLabel: switch (state.lineSnapMode) {
+                  LineSnapMode.orthogonal => '90°',
+                  LineSnapMode.diagonal45 => '45°',
+                  LineSnapMode.free => 'FREE',
+                },
+                isSelected: state.activeTool == AnnotationType.line,
+                isPanelOpen: openPanel == AnnotationType.line,
+                isAtTop: isAtTop,
+                onTap: () => toggleToolWithPanel(AnnotationType.line),
               ),
               const SizedBox(width: 6),
 
@@ -645,6 +678,315 @@ class _EraserOptionsPanel extends StatelessWidget {
               ),
             ],
           ),
+        ],
+      ),
+    );
+  }
+}
+
+/// لوحة خيارات أداة الخط المستقيم (إعدادات مستقلة عن القلم: الزوايا + اللون + السُمك + متصل/متقطع)
+class _LineOptionsPanel extends ConsumerWidget {
+  final LineSnapMode snapMode;
+  final Color color;
+  final double thickness;
+  final StrokeLineStyle lineStyle;
+  final double dashLength;
+  final double dashGap;
+  final ValueChanged<LineSnapMode> onSnapModeChanged;
+  final ValueChanged<Color> onColorChanged;
+  final ValueChanged<double> onThicknessChanged;
+  final ValueChanged<StrokeLineStyle> onLineStyleChanged;
+  final ValueChanged<double> onDashLengthChanged;
+  final ValueChanged<double> onDashGapChanged;
+  final VoidCallback onClose;
+
+  static const _quickSizes = [1.5, 2.5, 4.5, 7.5];
+
+  const _LineOptionsPanel({
+    required this.snapMode,
+    required this.color,
+    required this.thickness,
+    required this.lineStyle,
+    required this.dashLength,
+    required this.dashGap,
+    required this.onSnapModeChanged,
+    required this.onColorChanged,
+    required this.onThicknessChanged,
+    required this.onLineStyleChanged,
+    required this.onDashLengthChanged,
+    required this.onDashGapChanged,
+    required this.onClose,
+  });
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final quickColors = ref.watch(
+      _quickAccessColorsProvider.select((s) => s.penColors),
+    );
+    final quickNotifier = ref.read(_quickAccessColorsProvider.notifier);
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+      decoration: BoxDecoration(
+        color: const Color(0xFF252525),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: Colors.white.withOpacity(0.12)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.45),
+            blurRadius: 16,
+            offset: const Offset(0, -4),
+          ),
+        ],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // العنوان والمعاينة الحية
+          Row(
+            children: [
+              const Icon(Icons.horizontal_rule_rounded, size: 16, color: Colors.amber),
+              const SizedBox(width: 6),
+              const Text(
+                'إعدادات الخط',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: SizedBox(
+                  height: 16,
+                  child: CustomPaint(
+                    painter: _PenLinePreviewPainter(
+                      color: color,
+                      thickness: thickness.clamp(1.0, 10.0).toDouble(),
+                      lineStyle: lineStyle,
+                      dashLength: dashLength,
+                      dashGap: dashGap,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Text(
+                '${thickness.toStringAsFixed(1)} pt',
+                style: const TextStyle(fontSize: 11, color: Colors.white70),
+              ),
+              const SizedBox(width: 4),
+              InkWell(
+                onTap: onClose,
+                borderRadius: BorderRadius.circular(12),
+                child: const Padding(
+                  padding: EdgeInsets.all(4),
+                  child: Icon(Icons.close_rounded, size: 18, color: Colors.white54),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+
+          // أوضاع تثبيت زاوية الخط (90° افتراضي / 45° / حر)
+          Row(
+            children: [
+              for (final entry in const [
+                (LineSnapMode.orthogonal, '90° (أفقي/رأسي)'),
+                (LineSnapMode.diagonal45, '45°'),
+                (LineSnapMode.free, 'حر'),
+              ]) ...[
+                ChoiceChip(
+                  label: Text(
+                    entry.$2,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                      color: snapMode == entry.$1 ? Colors.black : Colors.white70,
+                    ),
+                  ),
+                  selected: snapMode == entry.$1,
+                  selectedColor: Colors.amber,
+                  backgroundColor: const Color(0xFF333333),
+                  visualDensity: VisualDensity.compact,
+                  onSelected: (_) => onSnapModeChanged(entry.$1),
+                ),
+                const SizedBox(width: 6),
+              ],
+            ],
+          ),
+          const SizedBox(height: 10),
+
+          // الألوان السريعة
+          _QuickAccessColorsRow(
+            colors: quickColors,
+            selectedColor: color,
+            selectedBorderColor: Colors.amber,
+            isHighlighter: false,
+            onColorChanged: onColorChanged,
+            onAddColor: (c) {
+              quickNotifier.addColor(isHighlighter: false, color: c);
+              onColorChanged(c);
+            },
+            onRemoveColor: (c) {
+              quickNotifier.removeColor(isHighlighter: false, color: c);
+            },
+          ),
+          const SizedBox(height: 10),
+
+          // مقاسات سريعة + شريط السُمك الدقيق
+          Row(
+            children: [
+              ..._quickSizes.map((sz) {
+                final isSel = (thickness - sz).abs() < 0.25;
+                return Padding(
+                  padding: const EdgeInsets.only(left: 6),
+                  child: InkWell(
+                    onTap: () => onThicknessChanged(sz),
+                    borderRadius: BorderRadius.circular(8),
+                    child: Container(
+                      width: 30,
+                      height: 30,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: isSel
+                            ? Colors.amber.withOpacity(0.22)
+                            : Colors.white.withOpacity(0.06),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: isSel ? Colors.amber : Colors.white12,
+                        ),
+                      ),
+                      child: Container(
+                        width: (sz * 1.8).clamp(3.0, 16.0).toDouble(),
+                        height: (sz * 1.8).clamp(3.0, 16.0).toDouble(),
+                        decoration: BoxDecoration(
+                          color: isSel ? Colors.amber : Colors.white70,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              }),
+              Expanded(
+                child: SliderTheme(
+                  data: SliderTheme.of(context).copyWith(
+                    trackHeight: 3,
+                    thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+                  ),
+                  child: Slider(
+                    value: thickness.clamp(0.8, 12.0).toDouble(),
+                    min: 0.8,
+                    max: 12.0,
+                    activeColor: color == const Color(0xFF111111) ? Colors.amber : color,
+                    inactiveColor: Colors.white24,
+                    onChanged: onThicknessChanged,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+
+          // نمط الخط (متصل / متقطع بحواف دائرية فقط)
+          Row(
+            children: [
+              for (final entry in const [
+                (StrokeLineStyle.solid, 'متصل'),
+                (StrokeLineStyle.dashed, 'متقطع'),
+              ]) ...[
+                ChoiceChip(
+                  label: Text(
+                    entry.$2,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                      color: lineStyle == entry.$1 ? Colors.black : Colors.white70,
+                    ),
+                  ),
+                  selected: lineStyle == entry.$1,
+                  selectedColor: Colors.amber,
+                  backgroundColor: const Color(0xFF333333),
+                  visualDensity: VisualDensity.compact,
+                  onSelected: (_) => onLineStyleChanged(entry.$1),
+                ),
+                const SizedBox(width: 6),
+              ],
+            ],
+          ),
+
+          if (lineStyle == StrokeLineStyle.dashed) ...[
+            const SizedBox(height: 4),
+            Row(
+              children: [
+                const SizedBox(
+                  width: 58,
+                  child: Text(
+                    'طول الشرطة',
+                    style: TextStyle(fontSize: 11, color: Colors.white70),
+                  ),
+                ),
+                Expanded(
+                  child: SliderTheme(
+                    data: SliderTheme.of(context).copyWith(
+                      trackHeight: 3,
+                      thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+                    ),
+                    child: Slider(
+                      value: dashLength.clamp(2.0, 28.0).toDouble(),
+                      min: 2.0,
+                      max: 28.0,
+                      activeColor: Colors.amber,
+                      inactiveColor: Colors.white24,
+                      onChanged: onDashLengthChanged,
+                    ),
+                  ),
+                ),
+                SizedBox(
+                  width: 28,
+                  child: Text(
+                    '${dashLength.round()}',
+                    textAlign: TextAlign.end,
+                    style: const TextStyle(fontSize: 11, color: Colors.white70),
+                  ),
+                ),
+              ],
+            ),
+            Row(
+              children: [
+                const SizedBox(
+                  width: 58,
+                  child: Text(
+                    'المسافة',
+                    style: TextStyle(fontSize: 11, color: Colors.white70),
+                  ),
+                ),
+                Expanded(
+                  child: SliderTheme(
+                    data: SliderTheme.of(context).copyWith(
+                      trackHeight: 3,
+                      thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+                    ),
+                    child: Slider(
+                      value: dashGap.clamp(2.0, 24.0).toDouble(),
+                      min: 2.0,
+                      max: 24.0,
+                      activeColor: Colors.amber,
+                      inactiveColor: Colors.white24,
+                      onChanged: onDashGapChanged,
+                    ),
+                  ),
+                ),
+                SizedBox(
+                  width: 28,
+                  child: Text(
+                    '${dashGap.round()}',
+                    textAlign: TextAlign.end,
+                    style: const TextStyle(fontSize: 11, color: Colors.white70),
+                  ),
+                ),
+              ],
+            ),
+          ],
         ],
       ),
     );

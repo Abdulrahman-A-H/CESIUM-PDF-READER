@@ -11,7 +11,7 @@ import '../../../drawing_engine/domain/stylus_input_filter.dart';
 import '../../../drawing_engine/domain/stroke_generator.dart';
 import '../../../palette/presentation/widgets/advanced_color_picker_sheet.dart';
 
-enum _LiveMode { none, ink, rect, lasso, dragSelection, resizeSelection, eraser }
+enum _LiveMode { none, ink, line, rect, lasso, dragSelection, resizeSelection, eraser }
 
 enum _ResizeHandleType { corner, horizontal, vertical }
 
@@ -66,6 +66,11 @@ class _LiveDrawNotifier extends ChangeNotifier {
   // للتظليل المستطيل الحي
   Rect? liveDragRect;
 
+  // لأداة الخط المستقيم الحي
+  Offset? lineStart;
+  Offset? lineEnd;
+  double lineAngleDeg = 0.0;
+
   // لأداة التحديد الحر (Lasso)
   final List<Offset> lassoPoints = [];
 
@@ -99,6 +104,9 @@ class _LiveDrawNotifier extends ChangeNotifier {
     singlePoint = null;
     pointCount = 0;
     liveDragRect = null;
+    lineStart = null;
+    lineEnd = null;
+    lineAngleDeg = 0.0;
     lassoPoints.clear();
     eraserPos = null;
     dragOffset = Offset.zero;
@@ -138,6 +146,7 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
 
   Offset? _shapeDragStart;
   Offset? _shapeDragCurrent;
+  Offset? _lineStart;
   Offset? _dragStartScreen;
   Offset? _resizeAnchorScreen;
   Offset? _resizeInitialVec;
@@ -417,7 +426,25 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
       originalPdfPageSize: widget.originalPdfPageSize,
     );
 
-    if (state.isInkDrawingActive) {
+    if (state.isLineToolActive) {
+      _activePointerId = event.pointer;
+      _lineStart = localPos;
+      _liveNotifier
+        ..mode = _LiveMode.line
+        ..lineStart = localPos
+        ..lineEnd = localPos
+        ..lineAngleDeg = 0.0
+        ..liveInkPath = null
+        ..liveDragRect = null
+        ..color = state.lineColor
+        ..opacity = 1.0
+        ..strokeWidth = state.lineThickness * scale
+        ..blendMode = BlendMode.srcOver
+        ..lineStyle = state.lineStyle
+        ..dashLength = state.lineDashLength * scale
+        ..dashGap = state.lineDashGap * scale;
+      _liveNotifier.notify();
+    } else if (state.isInkDrawingActive) {
       _activePointerId = event.pointer;
       _activeScreenPoints
         ..clear()
@@ -553,7 +580,13 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
       return;
     }
 
-    if (_liveNotifier.mode == _LiveMode.ink) {
+    if (_liveNotifier.mode == _LiveMode.line && _lineStart != null) {
+      final snapped = _snapLineEnd(_lineStart!, localPos, state.lineSnapMode);
+      _liveNotifier
+        ..lineEnd = snapped.end
+        ..lineAngleDeg = snapped.angleDeg;
+      _liveNotifier.notify();
+    } else if (_liveNotifier.mode == _LiveMode.ink) {
       final last = _liveNotifier.lastPoint;
       if (last == null) return;
 
@@ -677,6 +710,57 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
       final polyScreen = List<Offset>.from(_liveNotifier.lassoPoints);
       _liveNotifier.resetTransient();
       _selectItemsInsideLasso(polyScreen, state);
+      return;
+    }
+
+    if (_liveNotifier.mode == _LiveMode.line && _lineStart != null) {
+      final startScreen = _lineStart!;
+      final endScreen = _liveNotifier.lineEnd ?? startScreen;
+      _lineStart = null;
+      _liveNotifier.resetTransient();
+
+      if ((endScreen - startScreen).distance >= 4.0) {
+        final pdfStart = CoordinateConverter.screenToPdfPoint(
+          screenPoint: startScreen,
+          pageSizeOnScreen: widget.pageSizeOnScreen,
+          originalPdfPageSize: widget.originalPdfPageSize,
+        );
+        final pdfEnd = CoordinateConverter.screenToPdfPoint(
+          screenPoint: endScreen,
+          pageSizeOnScreen: widget.pageSizeOnScreen,
+          originalPdfPageSize: widget.originalPdfPageSize,
+        );
+        final pdfPoints = List<InkPoint>.unmodifiable([
+          InkPoint(x: pdfStart.dx, y: pdfStart.dy, pressure: 0.5, tilt: 0.0, timestamp: 0),
+          InkPoint(x: pdfEnd.dx, y: pdfEnd.dy, pressure: 0.5, tilt: 0.0, timestamp: 0),
+        ]);
+        final pdfStrokeWidth = state.lineThickness;
+        final bounds = CoordinateConverter.computePdfBoundingBox(pdfPoints, pdfStrokeWidth);
+        final strokeId = DateTime.now().microsecondsSinceEpoch.toString();
+
+        _cachedPageSize = widget.pageSizeOnScreen;
+        _cachedStrokePaths[strokeId] = Path()
+          ..moveTo(startScreen.dx, startScreen.dy)
+          ..lineTo(endScreen.dx, endScreen.dy);
+
+        final newStroke = InkStroke(
+          id: strokeId,
+          pageNumber: widget.pageNumber,
+          brushType: BrushType.ballpoint,
+          points: pdfPoints,
+          color: state.lineColor,
+          strokeWidth: pdfStrokeWidth,
+          opacity: 1.0,
+          blendMode: BlendMode.srcOver,
+          boundingBox: bounds,
+          lineStyle: state.lineStyle,
+          dashLength: state.lineDashLength,
+          dashGap: state.lineDashGap,
+        );
+
+        ref.read(annotationProvider.notifier).addInkStroke(newStroke);
+        widget.onAnnotationCommitted?.call();
+      }
       return;
     }
 
@@ -922,12 +1006,50 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
     return best;
   }
 
+  static ({Offset end, double angleDeg}) _snapLineEnd(
+    Offset start,
+    Offset current,
+    LineSnapMode mode,
+  ) {
+    final dx = current.dx - start.dx;
+    final dy = current.dy - start.dy;
+    final dist = math.sqrt(dx * dx + dy * dy);
+    if (dist < 1e-3) {
+      return (end: start, angleDeg: 0.0);
+    }
+
+    final rawAngle = math.atan2(dy, dx);
+    double snappedAngle = rawAngle;
+    if (mode == LineSnapMode.orthogonal) {
+      const step = math.pi / 2.0;
+      snappedAngle = (rawAngle / step).round() * step;
+    } else if (mode == LineSnapMode.diagonal45) {
+      const step = math.pi / 4.0;
+      snappedAngle = (rawAngle / step).round() * step;
+    }
+
+    final end = mode == LineSnapMode.free
+        ? current
+        : Offset(
+            start.dx + dist * math.cos(snappedAngle),
+            start.dy + dist * math.sin(snappedAngle),
+          );
+
+    // زاوية العرض للمستخدم (0°..359°، حيث 0° يمين، 90° أسفل/عمودي، 180° يسار، 270° أعلى/عمودي)
+    var deg = snappedAngle * 180.0 / math.pi;
+    deg = ((deg % 360.0) + 360.0) % 360.0;
+    if (deg >= 359.5) deg = 0.0;
+
+    return (end: end, angleDeg: deg);
+  }
+
   void _onPointerCancel() {
     final wasErasing = _liveNotifier.mode == _LiveMode.eraser;
     _activePointerId = null;
     _activeScreenPoints.clear();
     _shapeDragStart = null;
     _shapeDragCurrent = null;
+    _lineStart = null;
     _dragStartScreen = null;
     _resizeAnchorScreen = null;
     _resizeInitialVec = null;
@@ -1560,6 +1682,94 @@ class _LiveDrawingPainter extends CustomPainter {
           ..style = PaintingStyle.stroke
           ..strokeWidth = 1.4;
         _drawDashedPolyline(canvas, [pts.last, pts.first], closePaint, dash: 4.0, gap: 5.0);
+      }
+      return;
+    }
+
+    // 2.5. رسم أداة الخط المستقيم الحية مع شارة الزاوية
+    if (notifier.mode == _LiveMode.line &&
+        notifier.lineStart != null &&
+        notifier.lineEnd != null) {
+      final start = notifier.lineStart!;
+      final end = notifier.lineEnd!;
+      final linePaint = Paint()
+        ..color = notifier.color.withOpacity(notifier.opacity)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = notifier.strokeWidth
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round
+        ..isAntiAlias = true
+        ..blendMode = notifier.blendMode;
+
+      if ((end - start).distance < 0.5) {
+        canvas.drawCircle(
+          start,
+          notifier.strokeWidth * 0.5,
+          Paint()
+            ..color = notifier.color.withOpacity(notifier.opacity)
+            ..style = PaintingStyle.fill,
+        );
+      } else if (notifier.lineStyle == StrokeLineStyle.dashed) {
+        final linePath = Path()
+          ..moveTo(start.dx, start.dy)
+          ..lineTo(end.dx, end.dy);
+        canvas.drawPath(
+          _applyStrokeLineStyle(
+            linePath,
+            style: StrokeLineStyle.dashed,
+            dash: notifier.dashLength,
+            gap: notifier.dashGap,
+            strokeWidth: notifier.strokeWidth,
+          ),
+          linePaint,
+        );
+      } else {
+        canvas.drawLine(start, end, linePaint);
+      }
+
+      if ((end - start).distance >= 8.0) {
+        final label = '${notifier.lineAngleDeg.round()}°';
+        final tp = TextPainter(
+          text: TextSpan(
+            text: label,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 11,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          textDirection: TextDirection.ltr,
+        )..layout();
+
+        final badgeRect = RRect.fromRectAndRadius(
+          Rect.fromCenter(
+            center: Offset(
+              (end.dx + 22.0).clamp(tp.width * 0.5 + 8.0, size.width - tp.width * 0.5 - 8.0),
+              (end.dy - 22.0).clamp(tp.height * 0.5 + 8.0, size.height - tp.height * 0.5 - 8.0),
+            ),
+            width: tp.width + 12.0,
+            height: tp.height + 6.0,
+          ),
+          const Radius.circular(8.0),
+        );
+        canvas.drawRRect(
+          badgeRect,
+          Paint()..color = const Color(0xD91E1E1E),
+        );
+        canvas.drawRRect(
+          badgeRect,
+          Paint()
+            ..color = Colors.white24
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.0,
+        );
+        tp.paint(
+          canvas,
+          Offset(
+            badgeRect.center.dx - tp.width * 0.5,
+            badgeRect.center.dy - tp.height * 0.5,
+          ),
+        );
       }
       return;
     }

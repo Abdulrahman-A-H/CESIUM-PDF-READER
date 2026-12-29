@@ -44,6 +44,7 @@ enum AnnotationType {
   chiselHighlighter, // قلم تظليل حر مشطوف
   eraser,            // ممحاة ذكية
   lasso,             // أداة التحديد الحر (Lasso)
+  line,              // أداة الخط المستقيم مع تثبيت الزوايا
 }
 
 /// نموذج كائن التعليق التوضيحي للـ PDF (PDF Annotation)
