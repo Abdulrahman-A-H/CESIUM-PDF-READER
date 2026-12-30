@@ -1089,7 +1089,8 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
     return (end: end, angleDeg: deg);
   }
 
-  void _onPointerCancel() {
+  void _onPointerCancel(PointerCancelEvent event) {
+    if (_activePointerId != null && event.pointer != _activePointerId) return;
     final wasErasing = _liveNotifier.mode == _LiveMode.eraser;
     _activePointerId = null;
     _activeScreenPoints.clear();
@@ -1233,11 +1234,7 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
       ],
     );
 
-    if (!annotState.isDrawingActive) {
-      return IgnorePointer(child: layers);
-    }
-
-    final allowFingerHere = annotState.drawWithFinger;
+    final allowFingerHere = annotState.isDrawingActive && annotState.drawWithFinger;
 
     final gestureLayer = RawGestureDetector(
       behavior: HitTestBehavior.translucent,
@@ -1379,7 +1376,7 @@ class _StylusDrawingGestureRecognizer extends OneSequenceGestureRecognizer {
   ValueChanged<PointerDownEvent>? onDown;
   ValueChanged<PointerMoveEvent>? onMove;
   ValueChanged<PointerUpEvent>? onUp;
-  VoidCallback? onCancel;
+  ValueChanged<PointerCancelEvent>? onCancel;
 
   _StylusDrawingGestureRecognizer({
     required this.allowFingerDrawing,
@@ -1434,7 +1431,7 @@ class _StylusDrawingGestureRecognizer extends OneSequenceGestureRecognizer {
           event.kind == PointerDeviceKind.invertedStylus) {
         StylusInputFilter.trackPointer(event);
       }
-      onCancel?.call();
+      onCancel?.call(event);
       stopTrackingPointer(event.pointer);
     }
   }
