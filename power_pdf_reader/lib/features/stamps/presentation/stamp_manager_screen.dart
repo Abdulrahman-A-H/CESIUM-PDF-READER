@@ -421,6 +421,9 @@ class _EditStampDialogState extends State<_EditStampDialog> {
   late String _categoryId;
   late AnnotationBlendMode _blendMode;
   late double _opacity;
+  late bool _useManualSize;
+  late double _defaultScale;
+  late bool _rememberLastSize;
 
   @override
   void initState() {
@@ -429,6 +432,9 @@ class _EditStampDialogState extends State<_EditStampDialog> {
     _categoryId = widget.stamp.categoryId;
     _blendMode = widget.stamp.defaultBlendMode;
     _opacity = widget.stamp.defaultOpacity;
+    _useManualSize = widget.stamp.useManualSize;
+    _defaultScale = widget.stamp.defaultScale.clamp(0.1, 3.0);
+    _rememberLastSize = widget.stamp.rememberLastSize;
   }
 
   @override
@@ -491,6 +497,42 @@ class _EditStampDialogState extends State<_EditStampDialog> {
               max: 1.0,
               onChanged: (v) => setState(() => _opacity = v),
             ),
+            const Divider(height: 16),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('تثبيت حجم يدوي'),
+              subtitle: const Text('إدراج الختم دائمًا بنسبة محددة'),
+              value: _useManualSize,
+              onChanged: (val) => setState(() {
+                _useManualSize = val;
+                if (val) _rememberLastSize = false;
+              }),
+            ),
+            if (_useManualSize) ...[
+              Text('الحجم اليدوي: ${(_defaultScale * 100).round()}%'),
+              Slider(
+                value: _defaultScale.clamp(0.1, 3.0),
+                min: 0.1,
+                max: 3.0,
+                divisions: 29,
+                label: '${(_defaultScale * 100).round()}%',
+                onChanged: (v) => setState(() => _defaultScale = v),
+              ),
+            ],
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('تذكر آخر حجم'),
+              subtitle: Text(
+                widget.stamp.lastPdfWidth != null
+                    ? 'آخر عرض محفوظ: ${(widget.stamp.lastPdfWidth! / CustomStamp.basePdfWidth * 100).round()}%'
+                    : 'حفظ الحجم تلقائيًا عند تصغير/تكبير الختم',
+              ),
+              value: _rememberLastSize,
+              onChanged: (val) => setState(() {
+                _rememberLastSize = val;
+                if (val) _useManualSize = false;
+              }),
+            ),
           ],
         ),
       ),
@@ -508,6 +550,9 @@ class _EditStampDialogState extends State<_EditStampDialog> {
                 categoryId: _categoryId,
                 defaultBlendMode: _blendMode,
                 defaultOpacity: _opacity,
+                useManualSize: _useManualSize,
+                defaultScale: _defaultScale,
+                rememberLastSize: _rememberLastSize,
               ),
             );
           },

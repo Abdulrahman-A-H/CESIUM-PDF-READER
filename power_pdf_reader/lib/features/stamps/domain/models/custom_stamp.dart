@@ -52,6 +52,8 @@ class StampCategory {
 
 /// نموذج ختم PNG مخصص محفوظ في مكتبة التطبيق المحلية
 class CustomStamp {
+  static const double basePdfWidth = 120.0;
+
   final String id;
   final String categoryId;
   final String name;
@@ -60,6 +62,10 @@ class CustomStamp {
   final int height;
   final AnnotationBlendMode defaultBlendMode;
   final double defaultOpacity;
+  final bool useManualSize;
+  final double defaultScale;
+  final bool rememberLastSize;
+  final double? lastPdfWidth;
   final int sortOrder;
   final DateTime createdAt;
 
@@ -72,11 +78,25 @@ class CustomStamp {
     required this.height,
     this.defaultBlendMode = AnnotationBlendMode.normal,
     this.defaultOpacity = 1.0,
+    this.useManualSize = false,
+    this.defaultScale = 1.0,
+    this.rememberLastSize = false,
+    this.lastPdfWidth,
     this.sortOrder = 0,
     required this.createdAt,
   });
 
   double get aspectRatio => height > 0 ? width / height : 1.0;
+
+  double get placementPdfWidth {
+    if (rememberLastSize && lastPdfWidth != null && lastPdfWidth! > 0) {
+      return lastPdfWidth!;
+    }
+    if (useManualSize) {
+      return basePdfWidth * defaultScale.clamp(0.1, 3.0);
+    }
+    return basePdfWidth;
+  }
 
   CustomStamp copyWith({
     String? id,
@@ -87,6 +107,11 @@ class CustomStamp {
     int? height,
     AnnotationBlendMode? defaultBlendMode,
     double? defaultOpacity,
+    bool? useManualSize,
+    double? defaultScale,
+    bool? rememberLastSize,
+    double? lastPdfWidth,
+    bool clearLastPdfWidth = false,
     int? sortOrder,
     DateTime? createdAt,
   }) {
@@ -99,6 +124,11 @@ class CustomStamp {
       height: height ?? this.height,
       defaultBlendMode: defaultBlendMode ?? this.defaultBlendMode,
       defaultOpacity: defaultOpacity ?? this.defaultOpacity,
+      useManualSize: useManualSize ?? this.useManualSize,
+      defaultScale: defaultScale ?? this.defaultScale,
+      rememberLastSize: rememberLastSize ?? this.rememberLastSize,
+      lastPdfWidth:
+          clearLastPdfWidth ? null : (lastPdfWidth ?? this.lastPdfWidth),
       sortOrder: sortOrder ?? this.sortOrder,
       createdAt: createdAt ?? this.createdAt,
     );
@@ -113,6 +143,10 @@ class CustomStamp {
         'height': height,
         'defaultBlendMode': defaultBlendMode.name,
         'defaultOpacity': defaultOpacity,
+        'useManualSize': useManualSize,
+        'defaultScale': defaultScale,
+        'rememberLastSize': rememberLastSize,
+        if (lastPdfWidth != null) 'lastPdfWidth': lastPdfWidth,
         'sortOrder': sortOrder,
         'createdAt': createdAt.toIso8601String(),
       };
@@ -138,6 +172,15 @@ class CustomStamp {
     );
     final rawOpacity = json['defaultOpacity'];
     final opacity = rawOpacity is num ? rawOpacity.toDouble().clamp(0.1, 1.0) : 1.0;
+    final useManualSize = json['useManualSize'] == true;
+    final rawScale = json['defaultScale'];
+    final defaultScale =
+        rawScale is num ? rawScale.toDouble().clamp(0.1, 3.0) : 1.0;
+    final rememberLastSize = json['rememberLastSize'] == true;
+    final rawLastWidth = json['lastPdfWidth'];
+    final lastPdfWidth = rawLastWidth is num && rawLastWidth.toDouble() > 0
+        ? rawLastWidth.toDouble()
+        : null;
     final sortOrder = json['sortOrder'] is num ? (json['sortOrder'] as num).toInt() : 0;
     final createdAt = json['createdAt'] is String
         ? (DateTime.tryParse(json['createdAt'] as String) ?? DateTime.now())
@@ -152,6 +195,10 @@ class CustomStamp {
       height: height > 0 ? height : 256,
       defaultBlendMode: blendMode,
       defaultOpacity: opacity,
+      useManualSize: useManualSize,
+      defaultScale: defaultScale,
+      rememberLastSize: rememberLastSize,
+      lastPdfWidth: lastPdfWidth,
       sortOrder: sortOrder,
       createdAt: createdAt,
     );

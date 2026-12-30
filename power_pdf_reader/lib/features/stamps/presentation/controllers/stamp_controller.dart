@@ -266,6 +266,17 @@ class StampLibraryNotifier extends StateNotifier<StampLibraryState> {
     await _persistIndex(state.categories, updated);
   }
 
+  Future<void> updateLastPdfWidth(String stampId, double pdfWidth) async {
+    final target = state.findById(stampId);
+    if (target == null || !target.rememberLastSize) return;
+    final clamped = pdfWidth.clamp(10.0, 600.0).toDouble();
+    if (target.lastPdfWidth != null &&
+        (target.lastPdfWidth! - clamped).abs() < 0.5) {
+      return;
+    }
+    await updateStamp(target.copyWith(lastPdfWidth: clamped));
+  }
+
   Future<void> deleteStamp(String stampId) async {
     CustomStamp? target;
     for (final s in state.stamps) {

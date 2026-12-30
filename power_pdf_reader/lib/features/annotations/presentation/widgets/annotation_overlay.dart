@@ -536,7 +536,7 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
         centerScreen = _snapPointToGuides(localPos).point;
       }
 
-      const defaultPdfWidth = 120.0;
+      final defaultPdfWidth = selectedStamp.placementPdfWidth;
       final defaultPdfHeight = defaultPdfWidth / selectedStamp.aspectRatio;
       final pdfCenter = CoordinateConverter.screenToPdfPoint(
         screenPoint: centerScreen,
@@ -1014,6 +1014,21 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
           pageSizeOnScreen: widget.pageSizeOnScreen,
           originalPdfPageSize: widget.originalPdfPageSize,
         );
+        if (state.selectedInkStrokeIds.isEmpty &&
+            state.selectedAnnotationIds.length == 1) {
+          final selId = state.selectedAnnotationIds.first;
+          for (final a in state.annotations) {
+            if (a.id == selId &&
+                a.type == AnnotationType.stamp &&
+                a.stampId != null) {
+              final newWidth = a.pdfRect.width.abs() * finalScaleX;
+              ref
+                  .read(stampLibraryProvider.notifier)
+                  .updateLastPdfWidth(a.stampId!, newWidth);
+              break;
+            }
+          }
+        }
         ref.read(annotationProvider.notifier).scaleSelection(
               anchorPdf: anchorPdf,
               scaleX: finalScaleX,
@@ -1727,7 +1742,9 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
           math.max(8.0, widget.pageSizeOnScreen.width - pillWidth - 8.0),
         )
         .toDouble();
-    final double aboveTop = selBox.top - 48.0;
+    final double aboveTop = _liveNotifier.hasStampSelected
+        ? selBox.top - 86.0
+        : selBox.top - 48.0;
     final double belowTop = (selBox.bottom + 8.0)
         .clamp(
           8.0,
