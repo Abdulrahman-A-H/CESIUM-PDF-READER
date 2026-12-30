@@ -225,13 +225,21 @@ class PdfIncrementalSaver {
           if (annotBody == null) continue;
 
           final nmMatch = _cesiumNmRegex.firstMatch(annotBody);
-          if (nmMatch == null) continue;
+          final bool isForeign = nmMatch == null;
+          final bool isForeignSquare =
+              isForeign && RegExp(r'/Subtype\s*/Square\b').hasMatch(annotBody);
+          final bool isForeignInk =
+              isForeign && RegExp(r'/Subtype\s*/Ink\b').hasMatch(annotBody);
+          if (isForeign && !isForeignSquare && !isForeignInk) continue;
 
-          final id = nmMatch.group(1)!;
+          final id = isForeign
+              ? 'ext_p${pageNumber}_obj${ref.objNum}'
+              : nmMatch.group(1)!;
 
           try {
             bool parsedFromMeta = false;
-            final metaMatch = _cesiumMetaRegex.firstMatch(annotBody);
+            final metaMatch =
+                isForeign ? null : _cesiumMetaRegex.firstMatch(annotBody);
             if (metaMatch != null) {
               var encoded = metaMatch.group(1)!;
               final padLen = (4 - (encoded.length % 4)) % 4;
@@ -440,24 +448,34 @@ class PdfIncrementalSaver {
             }
 
             if (parsedFromMeta) continue;
-            allIds.add(id);
+            if (!isForeign) allIds.add(id);
 
             // قراءة احتياطية للملفات المحفوظة بإصدارات قديمة بدون /CesiumMeta
+            // وللتعليقات المنشأة ببرامج PDF أخرى (/Square و /Ink)
             if (RegExp(r'/Subtype\s*/Square\b').hasMatch(annotBody)) {
-              final rect = _readPdfRect(doc, annotBody);
-              if (rect == null) continue;
-              final color = _readPdfColor(annotBody, 'C') ?? const Color(0xFFFFFF00);
+              final rawRect = _readPdfRect(doc, annotBody);
+              if (rawRect == null) continue;
+              final rect =
+                  isForeign ? pageGeom.pdfRectToAppRect(rawRect) : rawRect;
               final isFilled = _extractTopLevelKeySpan(annotBody, 'IC') != null;
-              final opacity = (_readPdfDouble(annotBody, 'CA') ?? 0.5).clamp(0.0, 1.0).toDouble();
+              final color = (isFilled && isForeign
+                      ? _readPdfColor(annotBody, 'IC')
+                      : null) ??
+                  _readPdfColor(annotBody, 'C') ??
+                  const Color(0xFFFFFF00);
+              final opacity = (_readPdfDouble(annotBody, 'CA') ?? (isForeign ? 1.0 : 0.5))
+                  .clamp(0.0, 1.0)
+                  .toDouble();
               final strokeWidth = _readBorderWidth(annotBody) ?? 2.0;
               final bmName = _readAppearanceBlendModeName(doc, annotBody);
               final blendMode = _annotationBlendModeFromPdfName(bmName);
 
+              if (isForeign) allIds.add(id);
               annotations.add(
                 PdfAnnotation(
                   id: id,
                   pageNumber: pageNumber,
-                  type: AnnotationType.highlightRect,
+                  type: isFilled ? AnnotationType.highlightRect : AnnotationType.boxShape,
                   pdfRect: rect,
                   color: color,
                   opacity: opacity,
@@ -468,8 +486,9 @@ class PdfIncrementalSaver {
                 ),
               );
             } else if (RegExp(r'/Subtype\s*/Ink\b').hasMatch(annotBody)) {
-              final rawPoints = _readInkListPoints(doc, annotBody);
-              if (rawPoints.isEmpty) continue;
+              final rawGroups = _readInkListGroups(doc, annotBody);
+              final nonEmptyGroups = rawGroups.where((g) => g.isNotEmpty).toList();
+              if (nonEmptyGroups.isEmpty) continue;
               final color = _readPdfColor(annotBody, 'C') ?? const Color(0xFF000000);
               final opacity = (_readPdfDouble(annotBody, 'CA') ?? 1.0).clamp(0.0, 1.0).toDouble();
               final strokeWidth = _readBorderWidth(annotBody) ?? 2.0;
@@ -478,34 +497,47 @@ class PdfIncrementalSaver {
               final brushType = isMultiply ? BrushType.chiselHighlighter : BrushType.ballpoint;
               final blendMode = isMultiply ? BlendMode.multiply : BlendMode.srcOver;
 
-              final points = rawPoints
-                  .map(
-                    (pt) => InkPoint(
-                      x: pt.x,
-                      y: pt.y,
-                      pressure: 0.5,
-                      tilt: 0.0,
-                      timestamp: 0,
-                    ),
-                  )
-                  .toList();
+              for (int gIdx = 0; gIdx < nonEmptyGroups.length; gIdx++) {
+                final rawPoints = nonEmptyGroups[gIdx];
+                final strokeId = (!isForeign || nonEmptyGroups.length == 1)
+                    ? id
+                    : '${id}_$gIdx';
+                final points = rawPoints
+                    .map(
+                      (pt) {
+                        final appPt = isForeign
+                            ? pageGeom.pdfToApp(Offset(pt.x, pt.y))
+                            : Offset(pt.x, pt.y);
+                        return InkPoint(
+                          x: appPt.dx,
+                          y: appPt.dy,
+                          pressure: 0.5,
+                          tilt: 0.0,
+                          timestamp: 0,
+                        );
+                      },
+                    )
+                    .toList();
 
-              inkStrokes.add(
-                InkStroke(
-                  id: id,
-                  pageNumber: pageNumber,
-                  brushType: brushType,
-                  points: points,
-                  color: color,
-                  strokeWidth: strokeWidth,
-                  opacity: opacity,
-                  blendMode: blendMode,
-                  boundingBox: _computeInkBoundingBox(points, strokeWidth),
-                ),
-              );
+                if (isForeign) allIds.add(strokeId);
+                inkStrokes.add(
+                  InkStroke(
+                    id: strokeId,
+                    pageNumber: pageNumber,
+                    brushType: brushType,
+                    points: points,
+                    color: color,
+                    strokeWidth: strokeWidth,
+                    opacity: opacity,
+                    blendMode: blendMode,
+                    boundingBox: _computeInkBoundingBox(points, strokeWidth),
+                    groupId: (isForeign && nonEmptyGroups.length > 1) ? id : null,
+                  ),
+                );
+              }
             }
           } catch (e) {
-            allIds.add(id);
+            if (!isForeign) allIds.add(id);
             debugPrint('PdfIncrementalSaver parse annot ($id) error: $e');
           }
         }
@@ -1339,7 +1371,15 @@ class PdfIncrementalSaver {
             alreadyEmbeddedIds.add(cesiumId);
           }
         } else {
-          finalRefs.add('${ref.objNum} ${ref.gen} R');
+          final extId = 'ext_p${pageNumber}_obj${ref.objNum}';
+          final isExtDeleted = deletedIds.contains(extId) ||
+              deletedIds.any((d) => d.startsWith('${extId}_'));
+          if (isExtDeleted) {
+            // تعليق من برنامج PDF آخر تم حذفه أو تعديله داخل CAESIUM: يُزال القديم وتُكتب النسخة المحدثة إن وجدت
+            pageModified = true;
+          } else {
+            finalRefs.add('${ref.objNum} ${ref.gen} R');
+          }
         }
       }
 
