@@ -457,10 +457,11 @@ class PdfIncrementalSaver {
               if (rawRect == null) continue;
               final rect =
                   isForeign ? pageGeom.pdfRectToAppRect(rawRect) : rawRect;
-              final isFilled = _extractTopLevelKeySpan(annotBody, 'IC') != null;
-              final color = (isFilled && isForeign
-                      ? _readPdfColor(annotBody, 'IC')
-                      : null) ??
+              final icColor = isForeign ? _readPdfColor(annotBody, 'IC') : null;
+              final isFilled = isForeign
+                  ? icColor != null
+                  : _extractTopLevelKeySpan(annotBody, 'IC') != null;
+              final color = icColor ??
                   _readPdfColor(annotBody, 'C') ??
                   const Color(0xFFFFFF00);
               final opacity = (_readPdfDouble(annotBody, 'CA') ?? (isForeign ? 1.0 : 0.5))
