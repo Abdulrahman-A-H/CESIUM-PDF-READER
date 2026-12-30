@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:flutter/gestures.dart';
 
 /// نظام رفض راحة اليد التلقائي وتمييز نوع المؤشر (Stylus-First Palm Rejection Engine)
@@ -83,11 +84,32 @@ class StylusInputFilter {
     return false;
   }
 
-  /// استخراج قوة الضغط الحقيقية للقلم الرقمي مع توفير قيمة بديلة ذكية
+  /// استخراج قوة الضغط الحقيقية للقلم الرقمي مع تطبيع النطاق وتوفير قيمة بديلة ذكية
   static double resolvePressure(PointerEvent event) {
+    final isStylus = event.kind == PointerDeviceKind.stylus ||
+        event.kind == PointerDeviceKind.invertedStylus;
+    if (!isStylus) return 0.5;
+
+    final pMin = event.pressureMin;
+    final pMax = event.pressureMax;
+    if (pMax > pMin) {
+      return ((event.pressure - pMin) / (pMax - pMin)).clamp(0.0, 1.0).toDouble();
+    }
     if (event.pressure > 0.0 && event.pressure <= 1.0) {
       return event.pressure;
     }
     return 0.5;
+  }
+
+  /// استخراج الضغط وتمريره على منحنى الاستجابة (Pressure Curve) الخاص بقلم الحبر السائل
+  static double resolveFountainPressure(
+    PointerEvent event, {
+    double gamma = 1.0,
+  }) {
+    final normalized = resolvePressure(event);
+    if ((gamma - 1.0).abs() < 1e-3 || normalized <= 0.0 || normalized >= 1.0) {
+      return normalized;
+    }
+    return math.pow(normalized, gamma).clamp(0.0, 1.0).toDouble();
   }
 }

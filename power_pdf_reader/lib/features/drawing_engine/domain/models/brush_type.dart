@@ -1,13 +1,25 @@
 import 'package:flutter/material.dart';
 
+/// حساسية منحنى الضغط لقلم الحبر السائل (Fountain Pen Pressure Curve)
+enum FountainSensitivity {
+  soft('خفيف', 0.65),
+  normal('متوسط', 1.0),
+  firm('قوي', 1.45);
+
+  final String label;
+  final double gamma;
+
+  const FountainSensitivity(this.label, this.gamma);
+}
+
 /// أنواع الفرش والأقلام المتاحة لمحاكاة Apple PencilKit
 enum BrushType {
   fountainPen(
     label: 'قلم الحبر السائل (Fountain Pen)',
     baseSize: 3.5,
-    thinning: 0.65, // استجابة عالية للضغط والسرعة (خط عربي وتوقيعات)
-    smoothing: 0.6,
-    streamline: 0.5,
+    thinning: 0.62, // استجابة طبيعية للضغط مع الحفاظ على وضوح الخط
+    smoothing: 0.55,
+    streamline: 0.50,
     defaultOpacity: 1.0,
     blendMode: BlendMode.srcOver,
   ),

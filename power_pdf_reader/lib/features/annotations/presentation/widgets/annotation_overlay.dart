@@ -76,6 +76,7 @@ class _LiveDrawNotifier extends ChangeNotifier {
 
   // للرسم الحبري الحي
   Path? liveInkPath;
+  Path? liveFountainPath;
   Offset? lastPoint;
   Offset? lastMid;
   Offset? singlePoint;
@@ -125,6 +126,7 @@ class _LiveDrawNotifier extends ChangeNotifier {
   void resetTransient() {
     mode = _LiveMode.none;
     liveInkPath = null;
+    liveFountainPath = null;
     lastPoint = null;
     lastMid = null;
     singlePoint = null;
@@ -172,6 +174,8 @@ class AnnotationOverlay extends ConsumerStatefulWidget {
 class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
   final _LiveDrawNotifier _liveNotifier = _LiveDrawNotifier();
   final List<Offset> _activeScreenPoints = [];
+  final List<InkPoint> _activeFountainPoints = [];
+  bool _isFingerFountain = false;
   final Map<String, Path> _cachedStrokePaths = {};
   Size? _cachedPageSize;
 
@@ -595,6 +599,56 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
       _liveNotifier.notify();
     } else if (state.isInkDrawingActive) {
       _activePointerId = event.pointer;
+      final isFountain = state.activeBrush == BrushType.fountainPen;
+
+      if (isFountain) {
+        _activeScreenPoints.clear();
+        _activeFountainPoints.clear();
+        _isFingerFountain = event.kind != PointerDeviceKind.stylus &&
+            event.kind != PointerDeviceKind.invertedStylus;
+        final initialPressure = _isFingerFountain
+            ? 0.45
+            : StylusInputFilter.resolveFountainPressure(
+                event,
+                gamma: state.fountainSensitivity.gamma,
+              );
+        _activeFountainPoints.add(
+          InkPoint(
+            x: localPos.dx,
+            y: localPos.dy,
+            pressure: initialPressure,
+            tilt: event.tilt,
+            timestamp: DateTime.now().millisecondsSinceEpoch,
+          ),
+        );
+        final fountainPath = StrokeGenerator.generateStrokePath(
+          points: _activeFountainPoints,
+          brushType: BrushType.fountainPen,
+          baseStrokeWidth: state.fountainThickness,
+          scale: scale,
+        );
+
+        _liveNotifier
+          ..mode = _LiveMode.ink
+          ..liveInkPath = null
+          ..liveFountainPath = fountainPath
+          ..lastPoint = localPos
+          ..lastMid = localPos
+          ..singlePoint = localPos
+          ..pointCount = 1
+          ..liveDragRect = null
+          ..color = state.fountainColor
+          ..opacity = 1.0
+          ..strokeWidth = state.fountainThickness * scale
+          ..blendMode = BrushType.fountainPen.blendMode
+          ..lineStyle = StrokeLineStyle.solid
+          ..dashLength = 8.0
+          ..dashGap = 6.0;
+        _liveNotifier.notify();
+        return;
+      }
+
+      _activeFountainPoints.clear();
       _activeScreenPoints
         ..clear()
         ..add(localPos);
@@ -607,6 +661,7 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
       _liveNotifier
         ..mode = _LiveMode.ink
         ..liveInkPath = (Path()..moveTo(localPos.dx, localPos.dy))
+        ..liveFountainPath = null
         ..lastPoint = localPos
         ..lastMid = localPos
         ..singlePoint = localPos
@@ -794,6 +849,49 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
         ..snapGuideY = guideY;
       _liveNotifier.notify();
     } else if (_liveNotifier.mode == _LiveMode.ink) {
+      if (_activeFountainPoints.isNotEmpty) {
+        final lastPt = _activeFountainPoints.last;
+        final dx = localPos.dx - lastPt.x;
+        final dy = localPos.dy - lastPt.y;
+        final pressure = _isFingerFountain
+            ? 0.45
+            : StylusInputFilter.resolveFountainPressure(
+                event,
+                gamma: state.fountainSensitivity.gamma,
+              );
+        if ((dx * dx + dy * dy) < 0.8 &&
+            (pressure - lastPt.pressure).abs() < 0.04) {
+          return;
+        }
+        _activeFountainPoints.add(
+          InkPoint(
+            x: localPos.dx,
+            y: localPos.dy,
+            pressure: pressure,
+            tilt: event.tilt,
+            timestamp: DateTime.now().millisecondsSinceEpoch,
+          ),
+        );
+        final scale = CoordinateConverter.computeScale(
+          pageSizeOnScreen: widget.pageSizeOnScreen,
+          originalPdfPageSize: widget.originalPdfPageSize,
+        );
+        final previewPts = _isFingerFountain
+            ? StrokeGenerator.simulateTouchPressures(_activeFountainPoints)
+            : _activeFountainPoints;
+        _liveNotifier
+          ..liveFountainPath = StrokeGenerator.generateStrokePath(
+            points: previewPts,
+            brushType: BrushType.fountainPen,
+            baseStrokeWidth: state.fountainThickness,
+            scale: scale,
+          )
+          ..lastPoint = localPos
+          ..pointCount = _activeFountainPoints.length;
+        _liveNotifier.notify();
+        return;
+      }
+
       final last = _liveNotifier.lastPoint;
       if (last == null) return;
 
@@ -994,6 +1092,53 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
         ref.read(annotationProvider.notifier).addInkStroke(newStroke);
         widget.onAnnotationCommitted?.call();
       }
+      return;
+    }
+
+    if (_liveNotifier.mode == _LiveMode.ink && _activeFountainPoints.isNotEmpty) {
+      final finalScreenPoints = _isFingerFountain
+          ? StrokeGenerator.simulateTouchPressures(_activeFountainPoints)
+          : List<InkPoint>.from(_activeFountainPoints);
+      final pdfPoints = List<InkPoint>.unmodifiable(
+        CoordinateConverter.screenToPdfInkPoints(
+          screenPoints: finalScreenPoints,
+          pageSizeOnScreen: widget.pageSizeOnScreen,
+          originalPdfPageSize: widget.originalPdfPageSize,
+        ),
+      );
+      final pdfStrokeWidth = state.fountainThickness;
+      final bounds = CoordinateConverter.computePdfBoundingBox(pdfPoints, pdfStrokeWidth);
+      final strokeId = DateTime.now().microsecondsSinceEpoch.toString();
+      final scale = CoordinateConverter.computeScale(
+        pageSizeOnScreen: widget.pageSizeOnScreen,
+        originalPdfPageSize: widget.originalPdfPageSize,
+      );
+
+      _cachedPageSize = widget.pageSizeOnScreen;
+      _cachedStrokePaths[strokeId] = StrokeGenerator.generateStrokePath(
+        points: finalScreenPoints,
+        brushType: BrushType.fountainPen,
+        baseStrokeWidth: pdfStrokeWidth,
+        scale: scale,
+      );
+
+      final newStroke = InkStroke(
+        id: strokeId,
+        pageNumber: widget.pageNumber,
+        brushType: BrushType.fountainPen,
+        points: pdfPoints,
+        color: state.fountainColor,
+        strokeWidth: pdfStrokeWidth,
+        opacity: 1.0,
+        blendMode: BrushType.fountainPen.blendMode,
+        boundingBox: bounds,
+      );
+
+      _activeFountainPoints.clear();
+      _isFingerFountain = false;
+      _liveNotifier.resetTransient();
+      ref.read(annotationProvider.notifier).addInkStroke(newStroke);
+      widget.onAnnotationCommitted?.call();
       return;
     }
 
@@ -1377,6 +1522,8 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
     final wasErasing = _liveNotifier.mode == _LiveMode.eraser;
     _activePointerId = null;
     _activeScreenPoints.clear();
+    _activeFountainPoints.clear();
+    _isFingerFountain = false;
     _shapeDragStart = null;
     _shapeDragCurrent = null;
     _lineStart = null;
@@ -2260,6 +2407,16 @@ class _LiveDrawingPainter extends CustomPainter {
 
     // 3. رسم ضربة القلم الحية
     if (notifier.mode == _LiveMode.ink) {
+      if (notifier.liveFountainPath != null) {
+        final fillPaint = Paint()
+          ..color = notifier.color.withOpacity(notifier.opacity)
+          ..style = PaintingStyle.fill
+          ..isAntiAlias = true
+          ..blendMode = notifier.blendMode;
+        canvas.drawPath(notifier.liveFountainPath!, fillPaint);
+        return;
+      }
+
       if (notifier.pointCount == 0) return;
 
       if (notifier.pointCount == 1 && notifier.singlePoint != null) {

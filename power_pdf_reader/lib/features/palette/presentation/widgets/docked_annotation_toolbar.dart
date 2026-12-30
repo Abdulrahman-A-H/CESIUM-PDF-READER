@@ -6,7 +6,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:power_pdf_reader/features/annotations/domain/models/pdf_annotation.dart';
 import 'package:power_pdf_reader/features/annotations/presentation/controllers/annotation_controller.dart';
 import 'package:power_pdf_reader/features/annotations/presentation/widgets/blend_mode_selector_dialog.dart';
+import 'package:power_pdf_reader/features/drawing_engine/domain/models/brush_type.dart';
 import 'package:power_pdf_reader/features/drawing_engine/domain/models/ink_point.dart';
+import 'package:power_pdf_reader/features/drawing_engine/domain/stroke_generator.dart';
 import 'package:power_pdf_reader/features/stamps/data/stamp_storage_service.dart';
 import 'package:power_pdf_reader/features/stamps/presentation/controllers/stamp_controller.dart';
 import 'package:power_pdf_reader/features/stamps/presentation/stamp_manager_screen.dart';
@@ -174,6 +176,16 @@ class DockedAnnotationToolbar extends ConsumerWidget {
         onDashGapChanged: notifier.setPenDashGap,
         onClose: () => ref.read(openToolPanelProvider.notifier).state = null,
       );
+    } else if (openPanel == AnnotationType.fountainPen) {
+      optionsPanel = _FountainPenOptionsPanel(
+        color: state.fountainColor,
+        thickness: state.fountainThickness,
+        sensitivity: state.fountainSensitivity,
+        onColorChanged: notifier.setFountainColor,
+        onThicknessChanged: notifier.setFountainThickness,
+        onSensitivityChanged: notifier.setFountainSensitivity,
+        onClose: () => ref.read(openToolPanelProvider.notifier).state = null,
+      );
     } else if (openPanel == AnnotationType.line) {
       optionsPanel = _LineOptionsPanel(
         snapMode: state.lineSnapMode,
@@ -280,6 +292,19 @@ class DockedAnnotationToolbar extends ConsumerWidget {
                 isPanelOpen: openPanel == AnnotationType.ballpoint,
                 isAtTop: isAtTop,
                 onTap: () => toggleToolWithPanel(AnnotationType.ballpoint),
+              ),
+              const SizedBox(width: 6),
+
+              // 3.2. قلم الحبر السائل بحساسية الضغط (Fountain Pen)
+              _ToolBadgeButton(
+                icon: Icons.history_edu_rounded,
+                label: 'حبر',
+                badgeColor: state.fountainColor,
+                subLabel: state.fountainThickness.toStringAsFixed(1),
+                isSelected: state.activeTool == AnnotationType.fountainPen,
+                isPanelOpen: openPanel == AnnotationType.fountainPen,
+                isAtTop: isAtTop,
+                onTap: () => toggleToolWithPanel(AnnotationType.fountainPen),
               ),
               const SizedBox(width: 6),
 
@@ -1461,6 +1486,240 @@ class _PenLinePreviewPainter extends CustomPainter {
       oldDelegate.dashGap != dashGap ||
       oldDelegate.arrowStart != arrowStart ||
       oldDelegate.arrowEnd != arrowEnd;
+}
+
+/// لوحة خيارات قلم الحبر السائل بحساسية الضغط (Fountain Pen)
+class _FountainPenOptionsPanel extends ConsumerWidget {
+  final Color color;
+  final double thickness;
+  final FountainSensitivity sensitivity;
+  final ValueChanged<Color> onColorChanged;
+  final ValueChanged<double> onThicknessChanged;
+  final ValueChanged<FountainSensitivity> onSensitivityChanged;
+  final VoidCallback onClose;
+
+  static const _quickSizes = [2.0, 3.5, 5.5, 8.0];
+
+  const _FountainPenOptionsPanel({
+    required this.color,
+    required this.thickness,
+    required this.sensitivity,
+    required this.onColorChanged,
+    required this.onThicknessChanged,
+    required this.onSensitivityChanged,
+    required this.onClose,
+  });
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final quickColors = ref.watch(
+      _quickAccessColorsProvider.select((s) => s.penColors),
+    );
+    final quickNotifier = ref.read(_quickAccessColorsProvider.notifier);
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+      decoration: BoxDecoration(
+        color: const Color(0xFF252525),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: Colors.white.withOpacity(0.12)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.45),
+            blurRadius: 16,
+            offset: const Offset(0, -4),
+          ),
+        ],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.history_edu_rounded, size: 16, color: Colors.amber),
+              const SizedBox(width: 6),
+              const Text(
+                'إعدادات قلم الحبر',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: SizedBox(
+                  height: 20,
+                  child: CustomPaint(
+                    painter: _FountainPreviewPainter(
+                      color: color,
+                      thickness: thickness.clamp(1.0, 10.0).toDouble(),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Text(
+                '${thickness.toStringAsFixed(1)} pt',
+                style: const TextStyle(fontSize: 11, color: Colors.white70),
+              ),
+              const SizedBox(width: 4),
+              InkWell(
+                onTap: onClose,
+                borderRadius: BorderRadius.circular(12),
+                child: const Padding(
+                  padding: EdgeInsets.all(4),
+                  child: Icon(Icons.close_rounded, size: 18, color: Colors.white54),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+
+          _QuickAccessColorsRow(
+            colors: quickColors,
+            selectedColor: color,
+            selectedBorderColor: Colors.amber,
+            isHighlighter: false,
+            onColorChanged: onColorChanged,
+            onAddColor: (c) {
+              quickNotifier.addColor(isHighlighter: false, color: c);
+              onColorChanged(c);
+            },
+            onRemoveColor: (c) {
+              quickNotifier.removeColor(isHighlighter: false, color: c);
+            },
+          ),
+          const SizedBox(height: 10),
+
+          Row(
+            children: [
+              ..._quickSizes.map((sz) {
+                final isSel = (thickness - sz).abs() < 0.25;
+                return Padding(
+                  padding: const EdgeInsets.only(left: 6),
+                  child: InkWell(
+                    onTap: () => onThicknessChanged(sz),
+                    borderRadius: BorderRadius.circular(8),
+                    child: Container(
+                      width: 30,
+                      height: 30,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: isSel
+                            ? Colors.amber.withOpacity(0.22)
+                            : Colors.white.withOpacity(0.06),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: isSel ? Colors.amber : Colors.white12,
+                        ),
+                      ),
+                      child: Container(
+                        width: (sz * 1.8).clamp(3.0, 16.0).toDouble(),
+                        height: (sz * 1.8).clamp(3.0, 16.0).toDouble(),
+                        decoration: BoxDecoration(
+                          color: isSel ? Colors.amber : Colors.white70,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              }),
+              Expanded(
+                child: SliderTheme(
+                  data: SliderTheme.of(context).copyWith(
+                    trackHeight: 3,
+                    thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+                  ),
+                  child: Slider(
+                    value: thickness.clamp(0.8, 12.0).toDouble(),
+                    min: 0.8,
+                    max: 12.0,
+                    activeColor: color == const Color(0xFF111111) ? Colors.amber : color,
+                    inactiveColor: Colors.white24,
+                    onChanged: onThicknessChanged,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                const Text(
+                  'حساسية الضغط:',
+                  style: TextStyle(fontSize: 11, color: Colors.white70),
+                ),
+                const SizedBox(width: 8),
+                for (final preset in FountainSensitivity.values) ...[
+                  ChoiceChip(
+                    label: Text(
+                      preset.label,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                        color: sensitivity == preset ? Colors.black : Colors.white70,
+                      ),
+                    ),
+                    selected: sensitivity == preset,
+                    selectedColor: Colors.amber,
+                    backgroundColor: const Color(0xFF333333),
+                    visualDensity: VisualDensity.compact,
+                    onSelected: (_) => onSensitivityChanged(preset),
+                  ),
+                  const SizedBox(width: 6),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _FountainPreviewPainter extends CustomPainter {
+  final Color color;
+  final double thickness;
+
+  const _FountainPreviewPainter({
+    required this.color,
+    required this.thickness,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.width <= 4) return;
+    final cy = size.height * 0.5;
+    final amp = math.min(size.height * 0.3, 4.5);
+    const steps = 16;
+    final pts = List<InkPoint>.generate(steps, (i) {
+      final t = i / (steps - 1);
+      final x = 4.0 + (size.width - 8.0) * t;
+      final y = cy + math.sin(t * math.pi * 2.0) * amp;
+      final pressure = 0.15 + 0.8 * math.sin(t * math.pi);
+      return InkPoint(x: x, y: y, pressure: pressure, timestamp: i);
+    });
+    final path = StrokeGenerator.generateStrokePath(
+      points: pts,
+      brushType: BrushType.fountainPen,
+      baseStrokeWidth: thickness,
+      scale: 1.0,
+    );
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = color
+        ..style = PaintingStyle.fill
+        ..isAntiAlias = true,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _FountainPreviewPainter oldDelegate) =>
+      oldDelegate.color != color || oldDelegate.thickness != thickness;
 }
 
 /// لوحة خيارات التظليل المستطيل (اللون + Blend Mode + الشفافية)

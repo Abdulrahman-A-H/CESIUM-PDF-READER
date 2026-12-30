@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import '../domain/models/pdf_annotation.dart';
 import '../../drawing_engine/domain/models/brush_type.dart';
 import '../../drawing_engine/domain/models/ink_point.dart';
+import '../../drawing_engine/domain/stroke_generator.dart';
 
 /// بيانات صورة ختم PNG جاهزة للتضمين داخل الـ PDF (قابلة للتمرير إلى Isolate خلفي)
 class PdfStampImageData {
@@ -2141,7 +2142,14 @@ $xrefStart
 
     final sb = StringBuffer('q\n/GS1 gs\n$r $g $b rg\n');
 
-    if (pts.length == 1) {
+    final outline = StrokeGenerator.generateOutlinePoints(
+      points: pts,
+      brushType: stroke.brushType,
+      baseStrokeWidth: stroke.strokeWidth,
+      scale: 1.0,
+    );
+
+    if (outline.length < 3) {
       final cx = pts.first.x - originX;
       final cy = pts.first.y - originY;
       final radius = math.max(0.5, (stroke.strokeWidth * (0.5 + pts.first.pressure * 0.5)) / 2.0);
@@ -2164,38 +2172,20 @@ $xrefStart
       return sb.toString();
     }
 
-    final leftPoints = <Offset>[];
-    final rightPoints = <Offset>[];
-
-    for (int i = 0; i < pts.length; i++) {
-      final current = pts[i];
-      final prev = i > 0 ? pts[i - 1] : current;
-      final next = i < pts.length - 1 ? pts[i + 1] : current;
-
-      double dx = next.x - prev.x;
-      double dy = next.y - prev.y;
-      if (dx == 0 && dy == 0) dx = 1.0;
-
-      final len = math.sqrt(dx * dx + dy * dy);
-      final nx = -dy / len;
-      final ny = dx / len;
-
-      final pressureFactor = 0.3 + (current.pressure * (1.0 - stroke.brushType.thinning + 0.7));
-      final halfWidth = (stroke.strokeWidth * pressureFactor) / 2.0;
-
-      final cx = current.x - originX;
-      final cy = current.y - originY;
-      leftPoints.add(Offset(cx + nx * halfWidth, cy + ny * halfWidth));
-      rightPoints.add(Offset(cx - nx * halfWidth, cy - ny * halfWidth));
+    Offset ptAt(int idx) {
+      final o = outline[idx % outline.length];
+      return Offset(o.dx - originX, o.dy - originY);
     }
 
-    Offset prevStart = leftPoints.first;
+    final firstP0 = ptAt(0);
+    final firstP1 = ptAt(1);
+    Offset prevStart = Offset((firstP0.dx + firstP1.dx) * 0.5, (firstP0.dy + firstP1.dy) * 0.5);
     sb.writeln('${prevStart.dx.toStringAsFixed(2)} ${prevStart.dy.toStringAsFixed(2)} m');
 
-    for (int i = 0; i < leftPoints.length - 1; i++) {
-      final p0 = leftPoints[i];
-      final p1 = leftPoints[i + 1];
-      final mid = Offset((p0.dx + p1.dx) / 2, (p0.dy + p1.dy) / 2);
+    for (int i = 1; i <= outline.length; i++) {
+      final p0 = ptAt(i);
+      final p1 = ptAt(i + 1);
+      final mid = Offset((p0.dx + p1.dx) * 0.5, (p0.dy + p1.dy) * 0.5);
       final cp1 = prevStart + (p0 - prevStart) * (2.0 / 3.0);
       final cp2 = mid + (p0 - mid) * (2.0 / 3.0);
       sb.writeln(
@@ -2203,22 +2193,7 @@ $xrefStart
       );
       prevStart = mid;
     }
-    sb.writeln('${leftPoints.last.dx.toStringAsFixed(2)} ${leftPoints.last.dy.toStringAsFixed(2)} l');
-    sb.writeln('${rightPoints.last.dx.toStringAsFixed(2)} ${rightPoints.last.dy.toStringAsFixed(2)} l');
 
-    prevStart = rightPoints.last;
-    for (int i = rightPoints.length - 1; i > 0; i--) {
-      final p0 = rightPoints[i];
-      final p1 = rightPoints[i - 1];
-      final mid = Offset((p0.dx + p1.dx) / 2, (p0.dy + p1.dy) / 2);
-      final cp1 = prevStart + (p0 - prevStart) * (2.0 / 3.0);
-      final cp2 = mid + (p0 - mid) * (2.0 / 3.0);
-      sb.writeln(
-        '${cp1.dx.toStringAsFixed(2)} ${cp1.dy.toStringAsFixed(2)} ${cp2.dx.toStringAsFixed(2)} ${cp2.dy.toStringAsFixed(2)} ${mid.dx.toStringAsFixed(2)} ${mid.dy.toStringAsFixed(2)} c',
-      );
-      prevStart = mid;
-    }
-    sb.writeln('${rightPoints.first.dx.toStringAsFixed(2)} ${rightPoints.first.dy.toStringAsFixed(2)} l');
     sb.writeln('h\nf\nQ');
     return sb.toString();
   }

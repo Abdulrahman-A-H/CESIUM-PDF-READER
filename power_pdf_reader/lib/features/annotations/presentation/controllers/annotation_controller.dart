@@ -60,6 +60,9 @@ class AnnotationState {
   final StrokeLineStyle penLineStyle;
   final double penDashLength;
   final double penDashGap;
+  final Color fountainColor;
+  final double fountainThickness;
+  final FountainSensitivity fountainSensitivity;
   final LineSnapMode lineSnapMode;
   final bool alignmentSnapEnabled;
   final Color lineColor;
@@ -108,6 +111,9 @@ class AnnotationState {
     this.penLineStyle = StrokeLineStyle.solid,
     this.penDashLength = 8.0,
     this.penDashGap = 6.0,
+    this.fountainColor = const Color(0xFF111111),
+    this.fountainThickness = 3.5,
+    this.fountainSensitivity = FountainSensitivity.normal,
     this.lineSnapMode = LineSnapMode.orthogonal,
     this.alignmentSnapEnabled = true,
     this.lineColor = const Color(0xFFE53935),
@@ -174,6 +180,9 @@ class AnnotationState {
     StrokeLineStyle? penLineStyle,
     double? penDashLength,
     double? penDashGap,
+    Color? fountainColor,
+    double? fountainThickness,
+    FountainSensitivity? fountainSensitivity,
     LineSnapMode? lineSnapMode,
     bool? alignmentSnapEnabled,
     Color? lineColor,
@@ -226,6 +235,9 @@ class AnnotationState {
       penLineStyle: penLineStyle ?? this.penLineStyle,
       penDashLength: penDashLength ?? this.penDashLength,
       penDashGap: penDashGap ?? this.penDashGap,
+      fountainColor: fountainColor ?? this.fountainColor,
+      fountainThickness: fountainThickness ?? this.fountainThickness,
+      fountainSensitivity: fountainSensitivity ?? this.fountainSensitivity,
       lineSnapMode: lineSnapMode ?? this.lineSnapMode,
       alignmentSnapEnabled: alignmentSnapEnabled ?? this.alignmentSnapEnabled,
       lineColor: lineColor ?? this.lineColor,
@@ -281,6 +293,9 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
   static const String _keyPenLineStyle = 'cesium_tool_settings_v1_pen_line_style';
   static const String _keyPenDashLength = 'cesium_tool_settings_v1_pen_dash_length';
   static const String _keyPenDashGap = 'cesium_tool_settings_v1_pen_dash_gap';
+  static const String _keyFountainColor = 'cesium_tool_settings_v1_fountain_color';
+  static const String _keyFountainThickness = 'cesium_tool_settings_v1_fountain_thickness';
+  static const String _keyFountainSensitivity = 'cesium_tool_settings_v1_fountain_sensitivity';
   static const String _keyLineSnapMode = 'cesium_tool_settings_v1_line_snap_mode';
   static const String _keyAlignmentSnapEnabled = 'cesium_tool_settings_v1_alignment_snap_enabled';
   static const String _keyLineColor = 'cesium_tool_settings_v1_line_color';
@@ -380,6 +395,24 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
           modified.contains(_keyPenDashGap) || savedDashGap == null
               ? state.penDashGap
               : savedDashGap.clamp(2.0, 24.0).toDouble();
+
+      final fountainColorInt = prefs.getInt(_keyFountainColor);
+      final fountainColor =
+          modified.contains(_keyFountainColor) || fountainColorInt == null
+              ? state.fountainColor
+              : Color(fountainColorInt);
+
+      final savedFountainThickness = prefs.getDouble(_keyFountainThickness);
+      final fountainThickness =
+          modified.contains(_keyFountainThickness) || savedFountainThickness == null
+              ? state.fountainThickness
+              : savedFountainThickness.clamp(0.8, 14.0).toDouble();
+
+      final fountainSensitivity = modified.contains(_keyFountainSensitivity)
+          ? state.fountainSensitivity
+          : (_enumByName(
+                  FountainSensitivity.values, prefs.getString(_keyFountainSensitivity)) ??
+              state.fountainSensitivity);
 
       final lineSnapMode = modified.contains(_keyLineSnapMode)
           ? state.lineSnapMode
@@ -481,6 +514,7 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       final isHighlighterTool = activeTool == AnnotationType.highlightRect ||
           activeTool == AnnotationType.boxShape;
       final isLineTool = activeTool == AnnotationType.line;
+      final isFountainTool = activeTool == AnnotationType.fountainPen;
 
       state = state.copyWith(
         activeTool: activeTool,
@@ -497,6 +531,9 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
         penLineStyle: penLineStyle,
         penDashLength: penDashLength,
         penDashGap: penDashGap,
+        fountainColor: fountainColor,
+        fountainThickness: fountainThickness,
+        fountainSensitivity: fountainSensitivity,
         lineSnapMode: lineSnapMode,
         alignmentSnapEnabled: alignmentSnapEnabled,
         lineColor: lineColor,
@@ -510,7 +547,9 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
         highlighterOpacity: highlighterOpacity,
         activeColor: isHighlighterTool
             ? highlighterColor
-            : (isLineTool ? lineColor : penColor),
+            : (isLineTool
+                ? lineColor
+                : (isFountainTool ? fountainColor : penColor)),
         activeOpacity: isHighlighterTool ? highlighterOpacity : 1.0,
         activeBlendMode: activeBlendMode,
         strokeSizeMultiplier: strokeSizeMultiplier,
@@ -1026,7 +1065,9 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       activeTool: tool,
       lastStylusTool: tool,
       activeBrush: brush,
-      activeColor: state.penColor,
+      activeColor: tool == AnnotationType.fountainPen
+          ? state.fountainColor
+          : state.penColor,
       activeOpacity: 1.0,
       clearSelection: true,
     );
@@ -1046,6 +1087,8 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       setHighlighterColor(color);
     } else if (state.activeTool == AnnotationType.line) {
       setLineColor(color);
+    } else if (state.activeTool == AnnotationType.fountainPen) {
+      setFountainColor(color);
     } else {
       setPenColor(color);
     }
@@ -1054,9 +1097,34 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
   void setPenColor(Color color) {
     state = state.copyWith(
       penColor: color,
-      activeColor: state.isInkDrawingActive ? color : state.activeColor,
+      activeColor: state.isInkDrawingActive &&
+              state.activeTool != AnnotationType.fountainPen
+          ? color
+          : state.activeColor,
     );
     unawaited(_saveSetting(_keyPenColor, (p) => p.setInt(_keyPenColor, color.value)));
+  }
+
+  void setFountainColor(Color color) {
+    state = state.copyWith(
+      fountainColor: color,
+      activeColor: state.activeTool == AnnotationType.fountainPen
+          ? color
+          : state.activeColor,
+    );
+    unawaited(_saveSetting(_keyFountainColor, (p) => p.setInt(_keyFountainColor, color.value)));
+  }
+
+  void setFountainThickness(double thickness) {
+    final clamped = thickness.clamp(0.8, 14.0).toDouble();
+    state = state.copyWith(fountainThickness: clamped);
+    unawaited(_saveSetting(_keyFountainThickness, (p) => p.setDouble(_keyFountainThickness, clamped)));
+  }
+
+  void setFountainSensitivity(FountainSensitivity sensitivity) {
+    state = state.copyWith(fountainSensitivity: sensitivity);
+    unawaited(_saveSetting(
+        _keyFountainSensitivity, (p) => p.setString(_keyFountainSensitivity, sensitivity.name)));
   }
 
   void setPenThickness(double thickness) {
