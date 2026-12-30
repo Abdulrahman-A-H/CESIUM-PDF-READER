@@ -668,14 +668,10 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       ...embedded.inkStrokes.map((s) => s.id),
     };
     final undecodableIds = embedded.allIds.difference(decodedEmbeddedIds);
-    // عدم نزع تعليقات البرامج الأخرى (ext_p...) من نسخة العرض حتى يعرضها PDFium
-    // مطابقةً تماماً للأصل (Blend Mode / Opacity / Stroke) ما لم يعدّلها المستخدم
-    final cesiumEditableIds =
-        decodedEmbeddedIds.where((id) => !id.startsWith('ext_p')).toSet();
-    final viewerFilePath = cesiumEditableIds.isNotEmpty
+    final viewerFilePath = decodedEmbeddedIds.isNotEmpty
         ? await PdfIncrementalSaver.createViewerCopyWithoutCesiumIds(
             sourcePath: filePath,
-            excludeIds: cesiumEditableIds,
+            excludeIds: decodedEmbeddedIds,
           )
         : null;
 
@@ -684,16 +680,21 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       return;
     }
 
+    // تنظيف أي بقايا تعليقات أجنبية (ext_p...) من مسودات JSON قديمة
+    final cleanLoadedAnnotations =
+        loaded.annotations.where((a) => !a.id.startsWith('ext_p')).toList();
+    final cleanLoadedStrokes =
+        loaded.inkStrokes.where((s) => !s.id.startsWith('ext_p')).toList();
     final draftDeleted =
         loaded.deletedIds.intersection(embedded.allIds).difference(undecodableIds);
 
     final mergedAnnotations = <PdfAnnotation>[
       ...embedded.annotations.where((a) => !draftDeleted.contains(a.id)),
-      ...loaded.annotations.where((a) => !embedded.allIds.contains(a.id)),
+      ...cleanLoadedAnnotations.where((a) => !embedded.allIds.contains(a.id)),
     ];
     final mergedStrokes = <InkStroke>[
       ...embedded.inkStrokes.where((s) => !draftDeleted.contains(s.id)),
-      ...loaded.inkStrokes.where((s) => !embedded.allIds.contains(s.id)),
+      ...cleanLoadedStrokes.where((s) => !embedded.allIds.contains(s.id)),
     ];
 
     final hasUnsyncedAdditions =
@@ -1037,14 +1038,15 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
   }
 
   void selectTool(AnnotationType? tool) {
+    final pruned = tool != AnnotationType.lasso ? _prunedState() : state;
     if (tool == null) {
-      state = state.copyWith(clearActiveTool: true, clearSelection: true);
+      state = pruned.copyWith(clearActiveTool: true, clearSelection: true);
       unawaited(_saveSetting(_keyActiveTool, (p) => p.setString(_keyActiveTool, '')));
       return;
     }
 
     if (tool == AnnotationType.lasso) {
-      state = state.copyWith(
+      state = pruned.copyWith(
         activeTool: AnnotationType.lasso,
         lastStylusTool: AnnotationType.lasso,
       );
@@ -1054,7 +1056,7 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     }
 
     if (tool == AnnotationType.line) {
-      state = state.copyWith(
+      state = pruned.copyWith(
         activeTool: AnnotationType.line,
         lastStylusTool: AnnotationType.line,
         activeColor: state.lineColor,
@@ -1067,7 +1069,7 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     }
 
     if (tool == AnnotationType.highlightRect || tool == AnnotationType.boxShape) {
-      state = state.copyWith(
+      state = pruned.copyWith(
         activeTool: tool,
         lastStylusTool: tool,
         activeColor: state.highlighterColor,
@@ -1081,7 +1083,7 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
 
     final brush = _brushForTool(tool);
 
-    state = state.copyWith(
+    state = pruned.copyWith(
       activeTool: tool,
       lastStylusTool: tool,
       activeBrush: brush,
@@ -1315,7 +1317,9 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
 
     final originalCount = state.inkStrokes.length;
     final remainingStrokes = state.inkStrokes.where((stroke) {
-      if (stroke.pageNumber != pageNumber) return true;
+      if (stroke.pageNumber != pageNumber || stroke.id.startsWith('ext_p')) {
+        return true;
+      }
       return !stroke.intersectsWithPoint(pdfPoint, threshold);
     }).toList();
 
@@ -1347,6 +1351,7 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
 
     for (final stroke in state.inkStrokes) {
       if (stroke.pageNumber != pageNumber ||
+          stroke.id.startsWith('ext_p') ||
           !stroke.intersectsWithPoint(center, radius)) {
         updatedStrokes.add(stroke);
         continue;
@@ -1538,6 +1543,101 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
   // إجراءات أداة التحديد الحر (Lasso Selection Actions)
   // ---------------------------------------------------------------------------
 
+  /// إزالة أي تعليقات أجنبية غير معدّلة من الذاكرة فور إلغاء التحديد (إعادة ارتداء نظارة الشمس)
+  AnnotationState _prunedState({Set<String> keepIds = const {}}) {
+    bool isUntouchedForeign(String id) =>
+        id.startsWith('ext_p') &&
+        !keepIds.contains(id) &&
+        state.embeddedInPdfIds.contains(id) &&
+        !state.pendingDeletedIds.contains(id);
+
+    final hasUntouched = state.annotations.any((a) => isUntouchedForeign(a.id)) ||
+        state.inkStrokes.any((s) => isUntouchedForeign(s.id));
+    if (!hasUntouched) return state;
+
+    final nextAnnots =
+        state.annotations.where((a) => !isUntouchedForeign(a.id)).toList();
+    final nextStrokes =
+        state.inkStrokes.where((s) => !isUntouchedForeign(s.id)).toList();
+    final removedIds = <String>{
+      ...state.annotations.where((a) => isUntouchedForeign(a.id)).map((a) => a.id),
+      ...state.inkStrokes.where((s) => isUntouchedForeign(s.id)).map((s) => s.id),
+    };
+    final nextEmbedded = state.embeddedInPdfIds.difference(removedIds);
+
+    return state.copyWith(
+      annotations: nextAnnots,
+      inkStrokes: nextStrokes,
+      embeddedInPdfIds: nextEmbedded,
+    );
+  }
+
+  /// قراءة عند الطلب لتعليقات البرامج الأخرى داخل نطاق حلقة الـ Lasso فقط
+  Future<({
+    List<PdfAnnotation> annotations,
+    List<InkStroke> inkStrokes,
+  })> lookupForeignInPolygon({
+    required int pageNumber,
+    required Rect polyAppBounds,
+  }) async {
+    final path = state.currentFilePath;
+    if (path == null) {
+      return (annotations: const <PdfAnnotation>[], inkStrokes: const <InkStroke>[]);
+    }
+    return PdfIncrementalSaver.readForeignAnnotationsInBounds(
+      filePath: path,
+      pageNumber: pageNumber,
+      polyAppBounds: polyAppBounds,
+      skipIds: {...state.embeddedInPdfIds, ...state.pendingDeletedIds},
+    );
+  }
+
+  /// دمج تعليقات البرامج الأخرى التي التقطتها حلقة الـ Lasso وتحديدها معاً بدون تعديل الملف
+  void adoptForeignAndSelect({
+    required int pageNumber,
+    required Set<String> annotationIds,
+    required Set<String> inkStrokeIds,
+    required List<PdfAnnotation> foreignAnnotations,
+    required List<InkStroke> foreignStrokes,
+  }) {
+    final keepIds = {...annotationIds, ...inkStrokeIds};
+    final base = _prunedState(keepIds: keepIds);
+
+    final existingAnnotIds = base.annotations.map((a) => a.id).toSet();
+    final existingStrokeIds = base.inkStrokes.map((s) => s.id).toSet();
+
+    final addedAnnots = foreignAnnotations
+        .where((a) => !existingAnnotIds.contains(a.id))
+        .toList();
+    final addedStrokes = foreignStrokes
+        .where((s) => !existingStrokeIds.contains(s.id))
+        .toList();
+    final addedIds = <String>{
+      ...addedAnnots.map((a) => a.id),
+      ...addedStrokes.map((s) => s.id),
+    };
+
+    if (annotationIds.isEmpty && inkStrokeIds.isEmpty) {
+      state = base.copyWith(clearSelection: true);
+      return;
+    }
+
+    state = base.copyWith(
+      annotations: addedAnnots.isEmpty
+          ? base.annotations
+          : [...base.annotations, ...addedAnnots],
+      inkStrokes: addedStrokes.isEmpty
+          ? base.inkStrokes
+          : [...base.inkStrokes, ...addedStrokes],
+      embeddedInPdfIds: addedIds.isEmpty
+          ? base.embeddedInPdfIds
+          : {...base.embeddedInPdfIds, ...addedIds},
+      selectedPageNumber: pageNumber,
+      selectedAnnotationIds: annotationIds,
+      selectedInkStrokeIds: inkStrokeIds,
+    );
+  }
+
   void setLassoSelection({
     required int pageNumber,
     required Set<String> annotationIds,
@@ -1547,7 +1647,8 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       clearSelection();
       return;
     }
-    state = state.copyWith(
+    final base = _prunedState(keepIds: {...annotationIds, ...inkStrokeIds});
+    state = base.copyWith(
       selectedPageNumber: pageNumber,
       selectedAnnotationIds: annotationIds,
       selectedInkStrokeIds: inkStrokeIds,
@@ -1555,8 +1656,12 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
   }
 
   void clearSelection() {
-    if (!state.hasSelection && state.selectedPageNumber == null) return;
-    state = state.copyWith(clearSelection: true);
+    final base = _prunedState();
+    if (!base.hasSelection && base.selectedPageNumber == null) {
+      if (!identical(base, state)) state = base;
+      return;
+    }
+    state = base.copyWith(clearSelection: true);
   }
 
   void _syncAfterSelectionMutation(

@@ -193,6 +193,7 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
   int _stampImageRevision = 0;
   final Set<String> _loadingStampIds = {};
   int? _activePointerId;
+  int _lassoLookupSeq = 0;
   bool _erasedDuringGesture = false;
   bool _pushedEraseHistory = false;
 
@@ -1359,6 +1360,100 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
           annotationIds: selectedAnnots,
           inkStrokeIds: selectedStrokes,
         );
+
+    // خلع نظارة الشمس عند الطلب فقط: فحص تعليقات البرامج الأخرى داخل نطاق حلقة الـ Lasso
+    final lookupSeq = ++_lassoLookupSeq;
+    if (state.currentFilePath != null) {
+      _checkForeignInsideLasso(
+        lookupSeq: lookupSeq,
+        pdfPoly: pdfPoly,
+        polyPdfBounds: polyPdfBounds,
+        baseSelectedAnnots: selectedAnnots,
+        baseSelectedStrokes: selectedStrokes,
+      );
+    }
+  }
+
+  Future<void> _checkForeignInsideLasso({
+    required int lookupSeq,
+    required List<Offset> pdfPoly,
+    required Rect polyPdfBounds,
+    required Set<String> baseSelectedAnnots,
+    required Set<String> baseSelectedStrokes,
+  }) async {
+    final notifier = ref.read(annotationProvider.notifier);
+    final found = await notifier.lookupForeignInPolygon(
+      pageNumber: widget.pageNumber,
+      polyAppBounds: polyPdfBounds,
+    );
+    if (!mounted || lookupSeq != _lassoLookupSeq) return;
+    if (found.annotations.isEmpty && found.inkStrokes.isEmpty) return;
+
+    final matchedAnnots = <PdfAnnotation>[];
+    for (final a in found.annotations) {
+      final norm = Rect.fromLTRB(
+        math.min(a.pdfRect.left, a.pdfRect.right),
+        math.min(a.pdfRect.top, a.pdfRect.bottom),
+        math.max(a.pdfRect.left, a.pdfRect.right),
+        math.max(a.pdfRect.top, a.pdfRect.bottom),
+      );
+      if (!polyPdfBounds.overlaps(norm)) continue;
+      final cornersAndCenter = [
+        norm.center,
+        norm.topLeft,
+        norm.topRight,
+        norm.bottomLeft,
+        norm.bottomRight,
+      ];
+      if (cornersAndCenter.any((pt) => _pointInPolygon(pt, pdfPoly)) ||
+          pdfPoly.any((v) => norm.contains(v))) {
+        matchedAnnots.add(a);
+      }
+    }
+
+    final matchedStrokes = <InkStroke>[];
+    for (final s in found.inkStrokes) {
+      if (s.points.isEmpty) continue;
+      final norm = Rect.fromLTRB(
+        math.min(s.boundingBox.left, s.boundingBox.right),
+        math.min(s.boundingBox.top, s.boundingBox.bottom),
+        math.max(s.boundingBox.left, s.boundingBox.right),
+        math.max(s.boundingBox.top, s.boundingBox.bottom),
+      );
+      if (!polyPdfBounds.overlaps(norm)) continue;
+      bool hit = false;
+      for (int i = 0; i < s.points.length; i++) {
+        final pt = s.points[i].offset;
+        if (_pointInPolygon(pt, pdfPoly)) {
+          hit = true;
+          break;
+        }
+        if (i + 1 < s.points.length) {
+          final mid = Offset(
+            (pt.dx + s.points[i + 1].x) * 0.5,
+            (pt.dy + s.points[i + 1].y) * 0.5,
+          );
+          if (_pointInPolygon(mid, pdfPoly)) {
+            hit = true;
+            break;
+          }
+        }
+      }
+      if (hit) matchedStrokes.add(s);
+    }
+
+    if (matchedAnnots.isEmpty && matchedStrokes.isEmpty) return;
+
+    final current = ref.read(annotationProvider);
+    if (!current.isLassoActive) return;
+
+    notifier.adoptForeignAndSelect(
+      pageNumber: widget.pageNumber,
+      annotationIds: {...baseSelectedAnnots, ...matchedAnnots.map((a) => a.id)},
+      inkStrokeIds: {...baseSelectedStrokes, ...matchedStrokes.map((s) => s.id)},
+      foreignAnnotations: matchedAnnots,
+      foreignStrokes: matchedStrokes,
+    );
   }
 
   static bool _pointInPolygon(Offset p, List<Offset> poly) {
