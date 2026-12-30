@@ -52,6 +52,91 @@ class _XRefEntry {
   const _XRefEntry(this.type, this.value1, this.value2);
 }
 
+class _PdfPageGeometry {
+  final double llx;
+  final double lly;
+  final double urx;
+  final double ury;
+  final int rotate; // 0, 90, 180, or 270 clockwise degrees
+
+  const _PdfPageGeometry({
+    required this.llx,
+    required this.lly,
+    required this.urx,
+    required this.ury,
+    required this.rotate,
+  });
+
+  const _PdfPageGeometry.identity()
+      : llx = 0.0,
+        lly = 0.0,
+        urx = 0.0,
+        ury = 0.0,
+        rotate = 0;
+
+  double get width => urx - llx;
+  double get height => ury - lly;
+  bool get isIdentity => llx == 0.0 && lly == 0.0 && rotate == 0;
+
+  /// تحويل نقطة من فضاء التطبيق (0,0 أسفل يسار الصفحة المعروضة) إلى فضاء الـ PDF الحقيقي
+  Offset appToPdf(Offset p) {
+    if (isIdentity) return p;
+    final ax = p.dx;
+    final ay = p.dy;
+    switch (rotate) {
+      case 90:
+        return Offset(llx + (width - ay), lly + ax);
+      case 180:
+        return Offset(llx + (width - ax), lly + (height - ay));
+      case 270:
+        return Offset(llx + ay, lly + (height - ax));
+      default:
+        return Offset(llx + ax, lly + ay);
+    }
+  }
+
+  /// تحويل نقطة من فضاء الـ PDF الحقيقي إلى فضاء التطبيق (0,0 أسفل يسار الصفحة المعروضة)
+  Offset pdfToApp(Offset p) {
+    if (isIdentity) return p;
+    final rx = p.dx - llx;
+    final ry = p.dy - lly;
+    switch (rotate) {
+      case 90:
+        return Offset(ry, width - rx);
+      case 180:
+        return Offset(width - rx, height - ry);
+      case 270:
+        return Offset(height - ry, rx);
+      default:
+        return Offset(rx, ry);
+    }
+  }
+
+  Rect appRectToPdfRect(Rect r) {
+    if (isIdentity) return r;
+    final p1 = appToPdf(Offset(r.left, r.top));
+    final p2 = appToPdf(Offset(r.right, r.bottom));
+    return Rect.fromLTRB(
+      math.min(p1.dx, p2.dx),
+      math.min(p1.dy, p2.dy),
+      math.max(p1.dx, p2.dx),
+      math.max(p1.dy, p2.dy),
+    );
+  }
+
+  Rect pdfRectToAppRect(Rect r) {
+    if (isIdentity) return r;
+    final p1 = pdfToApp(Offset(r.left, r.top));
+    final p2 = pdfToApp(Offset(r.right, r.bottom));
+    return Rect.fromLTRB(
+      math.min(p1.dx, p2.dx),
+      math.min(p1.dy, p2.dy),
+      math.max(p1.dx, p2.dx),
+      math.max(p1.dy, p2.dy),
+    );
+  }
+}
+
 class _ParsedPdfDocument {
   final Uint8List bytes;
   final String text;
@@ -129,8 +214,10 @@ class PdfIncrementalSaver {
       final pageObjNums = _resolvePageObjectNumbers(doc, doc.rootObjNum);
       for (int pageIndex = 0; pageIndex < pageObjNums.length; pageIndex++) {
         final pageNumber = pageIndex + 1;
-        final pageBody = _readObjectBody(doc, pageObjNums[pageIndex]);
+        final pageObjNum = pageObjNums[pageIndex];
+        final pageBody = _readObjectBody(doc, pageObjNum);
         if (pageBody == null) continue;
+        final pageGeom = _readPageGeometry(doc, pageObjNum);
 
         final refs = _readPageAnnotRefs(doc, pageBody);
         for (final ref in refs) {
@@ -154,6 +241,7 @@ class PdfIncrementalSaver {
               final decoded = jsonDecode(utf8.decode(base64Url.decode(encoded)));
               if (decoded is Map<String, dynamic>) {
                 final kind = decoded['k'] as String?;
+                final usesTruePdfCoords = decoded['cs'] == 1;
                 if (kind == 'ink_grp') {
                   final rawGroups = _readInkListGroups(doc, annotBody);
                   final items = decoded['items'];
@@ -200,10 +288,13 @@ class PdfIncrementalSaver {
                                 .clamp(0.0, 1.0)
                                 .toDouble()
                             : 0.5;
+                        final appPt = usesTruePdfCoords
+                            ? pageGeom.pdfToApp(Offset(rawPoints[pIdx].x, rawPoints[pIdx].y))
+                            : Offset(rawPoints[pIdx].x, rawPoints[pIdx].y);
                         points.add(
                           InkPoint(
-                            x: rawPoints[pIdx].x,
-                            y: rawPoints[pIdx].y,
+                            x: appPt.dx,
+                            y: appPt.dy,
                             pressure: pVal,
                             tilt: 0.0,
                             timestamp: 0,
@@ -242,7 +333,10 @@ class PdfIncrementalSaver {
                   }
                 } else if (kind == 'sq') {
                   allIds.add(id);
-                  final rect = _readPdfRect(doc, annotBody);
+                  final rawRect = _readPdfRect(doc, annotBody);
+                  final rect = rawRect != null
+                      ? (usesTruePdfCoords ? pageGeom.pdfRectToAppRect(rawRect) : rawRect)
+                      : null;
                   if (rect != null) {
                     final typeName = decoded['type'] as String?;
                     final type = AnnotationType.values.firstWhere(
@@ -304,10 +398,13 @@ class PdfIncrementalSaver {
                       final pVal = prList != null
                           ? ((prList[i] as num).toDouble() / 100.0).clamp(0.0, 1.0).toDouble()
                           : 0.5;
+                      final appPt = usesTruePdfCoords
+                          ? pageGeom.pdfToApp(Offset(rawPoints[i].x, rawPoints[i].y))
+                          : Offset(rawPoints[i].x, rawPoints[i].y);
                       points.add(
                         InkPoint(
-                          x: rawPoints[i].x,
-                          y: rawPoints[i].y,
+                          x: appPt.dx,
+                          y: appPt.dy,
                           pressure: pVal,
                           tilt: 0.0,
                           timestamp: 0,
@@ -1211,6 +1308,7 @@ class PdfIncrementalSaver {
       final pageObjNum = pageObjNums[pageIndex];
       final pageBody = _readObjectBody(doc, pageObjNum);
       if (pageBody == null) continue;
+      final pageGeom = _readPageGeometry(doc, pageObjNum);
 
       final existingRefs = _readPageAnnotRefs(doc, pageBody);
       final List<String> finalRefs = [];
@@ -1253,10 +1351,11 @@ class PdfIncrementalSaver {
         final apObjNum = nextObjNum++;
         final annotObjNum = nextObjNum++;
 
-        final llx = math.min(annot.pdfRect.left, annot.pdfRect.right);
-        final lly = math.min(annot.pdfRect.top, annot.pdfRect.bottom);
-        final urx = math.max(annot.pdfRect.left, annot.pdfRect.right);
-        final ury = math.max(annot.pdfRect.top, annot.pdfRect.bottom);
+        final pdfRect = pageGeom.appRectToPdfRect(annot.pdfRect);
+        final llx = math.min(pdfRect.left, pdfRect.right);
+        final lly = math.min(pdfRect.top, pdfRect.bottom);
+        final urx = math.max(pdfRect.left, pdfRect.right);
+        final ury = math.max(pdfRect.top, pdfRect.bottom);
         final w = math.max(1.0, urx - llx);
         final h = math.max(1.0, ury - lly);
 
@@ -1309,6 +1408,7 @@ endobj
         final borderW = annot.isFilled ? '0' : annot.strokeWidth.toStringAsFixed(1);
         final metaEncoded = _encodeCesiumMeta({
           'k': 'sq',
+          'cs': 1,
           'type': annot.type.name,
           'bm': annot.blendMode.name,
           'f': annot.isFilled,
@@ -1360,6 +1460,35 @@ endobj
         if (group.isEmpty) continue;
         pageModified = true;
 
+        final pdfGroup = pageGeom.isIdentity
+            ? group
+            : group
+                .map(
+                  (s) => InkStroke(
+                    id: s.id,
+                    pageNumber: s.pageNumber,
+                    brushType: s.brushType,
+                    points: s.points
+                        .map((pt) {
+                          final pp = pageGeom.appToPdf(Offset(pt.x, pt.y));
+                          return pt.copyWith(x: pp.dx, y: pp.dy);
+                        })
+                        .toList(growable: false),
+                    color: s.color,
+                    strokeWidth: s.strokeWidth,
+                    opacity: s.opacity,
+                    blendMode: s.blendMode,
+                    boundingBox: s.boundingBox,
+                    groupId: s.groupId,
+                    lineStyle: s.lineStyle,
+                    dashLength: s.dashLength,
+                    dashGap: s.dashGap,
+                    arrowStart: s.arrowStart,
+                    arrowEnd: s.arrowEnd,
+                  ),
+                )
+                .toList(growable: false);
+
         final apObjNum = nextObjNum++;
         final annotObjNum = nextObjNum++;
 
@@ -1369,7 +1498,7 @@ endobj
         double maxY = double.negativeInfinity;
         double maxStrokeW = 1.0;
 
-        for (final stroke in group) {
+        for (final stroke in pdfGroup) {
           maxStrokeW = math.max(maxStrokeW, stroke.strokeWidth);
           for (final pt in stroke.points) {
             minX = math.min(minX, pt.x);
@@ -1379,8 +1508,8 @@ endobj
           }
         }
 
-        final primary = group.first;
-        final hasArrow = group.any((s) => s.arrowStart || s.arrowEnd);
+        final primary = pdfGroup.first;
+        final hasArrow = pdfGroup.any((s) => s.arrowStart || s.arrowEnd);
         final arrowPad =
             hasArrow ? math.max(10.0, maxStrokeW * 4.5) * 0.6 : 0.0;
         final pad = math.max(2.0, math.max(maxStrokeW, arrowPad));
@@ -1395,11 +1524,11 @@ endobj
         final g = (primary.color.green / 255.0).toStringAsFixed(3);
         final b = (primary.color.blue / 255.0).toStringAsFixed(3);
         final ca = primary.opacity.toStringAsFixed(2);
-        final bmName = group.every((s) => s.blendMode == BlendMode.multiply)
+        final bmName = pdfGroup.every((s) => s.blendMode == BlendMode.multiply)
             ? '/Multiply'
             : '/Normal';
 
-        final apContent = group
+        final apContent = pdfGroup
             .map(
               (stroke) => _buildInkAppearanceContent(
                 stroke: stroke,
@@ -1439,7 +1568,7 @@ endobj
 
         final rectStr =
             '${llx.toStringAsFixed(2)} ${lly.toStringAsFixed(2)} ${urx.toStringAsFixed(2)} ${ury.toStringAsFixed(2)}';
-        final inkListStr = group
+        final inkListStr = pdfGroup
             .map(
               (stroke) =>
                   '[ ${stroke.points.map((p) => '${p.x.toStringAsFixed(2)} ${p.y.toStringAsFixed(2)}').join(' ')} ]',
@@ -1449,13 +1578,14 @@ endobj
         final String nmValue;
         final String metaEncoded;
 
-        if (group.length == 1) {
+        if (pdfGroup.length == 1) {
           final stroke = primary;
           nmValue = 'cesium_${stroke.id}';
           final hasCustomPressure =
               stroke.points.any((p) => (p.pressure - 0.5).abs() > 0.01);
           final inkMeta = <String, dynamic>{
             'k': 'ink',
+            'cs': 1,
             'br': stroke.brushType.name,
             'c': stroke.color.value,
             'o': stroke.opacity,
@@ -1478,7 +1608,7 @@ endobj
         } else {
           final gid = primary.groupId ?? primary.id;
           nmValue = 'cesium_grp_$gid';
-          final items = group.map((stroke) {
+          final items = pdfGroup.map((stroke) {
             final hasCustomPressure =
                 stroke.points.any((p) => (p.pressure - 0.5).abs() > 0.01);
             final item = <String, dynamic>{
@@ -1505,6 +1635,7 @@ endobj
           }).toList();
           metaEncoded = _encodeCesiumMeta({
             'k': 'ink_grp',
+            'cs': 1,
             'gid': gid,
             'items': items,
           });
@@ -1874,6 +2005,116 @@ $xrefStart
       math.max(nums[0], nums[2]),
       math.max(nums[1], nums[3]),
     );
+  }
+
+  /// قراءة /CropBox (أو /MediaBox) و /Rotate الموروثين للصفحة وفق معيار ISO 32000-1
+  static _PdfPageGeometry _readPageGeometry(
+    _ParsedPdfDocument doc,
+    int pageObjNum,
+  ) {
+    List<double>? cropNums;
+    List<double>? mediaNums;
+    int? rotateDeg;
+
+    final visited = <int>{};
+    int? current = pageObjNum;
+    for (int depth = 0; depth < 20 && current != null; depth++) {
+      if (!visited.add(current)) break;
+      final body = _readObjectBody(doc, current);
+      if (body == null) break;
+
+      cropNums ??= _readPdfBoxNums(doc, body, 'CropBox');
+      mediaNums ??= _readPdfBoxNums(doc, body, 'MediaBox');
+      if (rotateDeg == null) {
+        final rotSpan = _extractTopLevelKeySpan(body, 'Rotate');
+        if (rotSpan != null) {
+          final parsed = int.tryParse(rotSpan.value.trim());
+          if (parsed != null) {
+            rotateDeg = ((parsed % 360) + 360) % 360;
+          }
+        }
+      }
+
+      if (cropNums != null && mediaNums != null && rotateDeg != null) break;
+
+      final parentSpan = _extractTopLevelKeySpan(body, 'Parent');
+      if (parentSpan == null) break;
+      final parentRef =
+          RegExp(r'^(\d+)\s+\d+\s+R$').firstMatch(parentSpan.value.trim());
+      current = parentRef != null ? int.parse(parentRef.group(1)!) : null;
+    }
+
+    double llx = 0.0;
+    double lly = 0.0;
+    double urx = 0.0;
+    double ury = 0.0;
+
+    if (cropNums != null && mediaNums != null) {
+      llx = math.max(cropNums[0], mediaNums[0]);
+      lly = math.max(cropNums[1], mediaNums[1]);
+      urx = math.min(cropNums[2], mediaNums[2]);
+      ury = math.min(cropNums[3], mediaNums[3]);
+      if (urx <= llx || ury <= lly) {
+        llx = mediaNums[0];
+        lly = mediaNums[1];
+        urx = mediaNums[2];
+        ury = mediaNums[3];
+      }
+    } else if (cropNums != null) {
+      llx = cropNums[0];
+      lly = cropNums[1];
+      urx = cropNums[2];
+      ury = cropNums[3];
+    } else if (mediaNums != null) {
+      llx = mediaNums[0];
+      lly = mediaNums[1];
+      urx = mediaNums[2];
+      ury = mediaNums[3];
+    }
+
+    final rot = (rotateDeg == 90 || rotateDeg == 180 || rotateDeg == 270)
+        ? rotateDeg!
+        : 0;
+
+    if (urx <= llx || ury <= lly) {
+      return const _PdfPageGeometry.identity();
+    }
+
+    return _PdfPageGeometry(
+      llx: llx,
+      lly: lly,
+      urx: urx,
+      ury: ury,
+      rotate: rot,
+    );
+  }
+
+  static List<double>? _readPdfBoxNums(
+    _ParsedPdfDocument doc,
+    String dictBody,
+    String key,
+  ) {
+    final span = _extractTopLevelKeySpan(dictBody, key);
+    if (span == null) return null;
+    String arrayText = span.value.trim();
+    if (!arrayText.startsWith('[')) {
+      final refMatch = RegExp(r'^(\d+)\s+\d+\s+R$').firstMatch(arrayText);
+      if (refMatch != null) {
+        arrayText = _readObjectBody(doc, int.parse(refMatch.group(1)!)) ?? '';
+      }
+    }
+    final nums = _pdfNumRegex
+        .allMatches(arrayText)
+        .map((m) => double.tryParse(m.group(0)!))
+        .whereType<double>()
+        .toList();
+    if (nums.length < 4) return null;
+    return [
+      math.min(nums[0], nums[2]),
+      math.min(nums[1], nums[3]),
+      math.max(nums[0], nums[2]),
+      math.max(nums[1], nums[3]),
+    ];
   }
 
   /// استخراج معرفات الضربات الأعضاء داخل تعليق مجموعة `/Ink` محفوظ بـ `ink_grp`
