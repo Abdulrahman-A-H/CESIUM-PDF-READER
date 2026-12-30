@@ -469,6 +469,8 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
                 controller: _pdfController,
                 initialPageNumber: _currentPage > 0 ? _currentPage : widget.initialPage,
                 params: PdfViewerParams(
+                  annotationRenderingMode:
+                      PdfAnnotationRenderingMode.annotationAndForms,
                   enableTextSelection: _textSelectionEnabled,
                   panEnabled: true,
                   scaleEnabled: true,
