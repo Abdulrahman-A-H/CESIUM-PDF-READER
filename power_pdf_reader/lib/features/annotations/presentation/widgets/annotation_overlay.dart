@@ -411,10 +411,17 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
     }
 
     final hasStampSel = selAnnots.any((a) => a.type == AnnotationType.stamp);
+    final isLineSelection = selAnnots.isEmpty &&
+        selStrokes.isNotEmpty &&
+        selStrokes.every(
+          (s) => s.brushType == BrushType.ballpoint && s.points.length == 2,
+        );
     _liveNotifier
       ..selectionBox = box
       ..hasStampSelected = hasStampSel
-      ..allowFreeResize = selAnnots.isNotEmpty && selStrokes.isEmpty && !hasStampSel
+      ..allowFreeResize =
+          !hasStampSel &&
+          ((selAnnots.isNotEmpty && selStrokes.isEmpty) || isLineSelection)
       ..selectedRects = rectDrawables
       ..selectedStrokes = strokeDrawables;
   }

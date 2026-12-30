@@ -1710,23 +1710,31 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       if (!state.selectedInkStrokeIds.contains(s.id)) return s;
       final newId = _nextId();
       newSelectedStrokes.add(newId);
+      final isStraightLine =
+          s.brushType == BrushType.ballpoint && s.points.length == 2;
+      final newPoints = s.points
+          .map(
+            (p) => p.copyWith(
+              x: anchorPdf.dx + (p.x - anchorPdf.dx) * scaleX,
+              y: anchorPdf.dy + (p.y - anchorPdf.dy) * scaleY,
+            ),
+          )
+          .toList(growable: false);
+      final newStrokeWidth = isStraightLine
+          ? s.strokeWidth
+          : (s.strokeWidth * strokeScale).clamp(0.2, 200.0);
       return InkStroke(
         id: newId,
         pageNumber: s.pageNumber,
         brushType: s.brushType,
-        points: s.points
-            .map(
-              (p) => p.copyWith(
-                x: anchorPdf.dx + (p.x - anchorPdf.dx) * scaleX,
-                y: anchorPdf.dy + (p.y - anchorPdf.dy) * scaleY,
-              ),
-            )
-            .toList(growable: false),
+        points: newPoints,
         color: s.color,
-        strokeWidth: (s.strokeWidth * strokeScale).clamp(0.2, 200.0),
+        strokeWidth: newStrokeWidth,
         opacity: s.opacity,
         blendMode: s.blendMode,
-        boundingBox: scaleRect(s.boundingBox),
+        boundingBox: isStraightLine
+            ? CoordinateConverter.computePdfBoundingBox(newPoints, newStrokeWidth)
+            : scaleRect(s.boundingBox),
         groupId: s.groupId,
         lineStyle: s.lineStyle,
         dashLength: s.dashLength,
