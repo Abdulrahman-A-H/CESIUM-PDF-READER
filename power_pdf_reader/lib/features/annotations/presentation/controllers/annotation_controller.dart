@@ -60,6 +60,7 @@ class AnnotationState {
   final double penDashLength;
   final double penDashGap;
   final LineSnapMode lineSnapMode;
+  final bool alignmentSnapEnabled;
   final Color lineColor;
   final double lineThickness;
   final StrokeLineStyle lineStyle;
@@ -107,6 +108,7 @@ class AnnotationState {
     this.penDashLength = 8.0,
     this.penDashGap = 6.0,
     this.lineSnapMode = LineSnapMode.orthogonal,
+    this.alignmentSnapEnabled = true,
     this.lineColor = const Color(0xFFE53935),
     this.lineThickness = 2.5,
     this.lineStyle = StrokeLineStyle.solid,
@@ -171,6 +173,7 @@ class AnnotationState {
     double? penDashLength,
     double? penDashGap,
     LineSnapMode? lineSnapMode,
+    bool? alignmentSnapEnabled,
     Color? lineColor,
     double? lineThickness,
     StrokeLineStyle? lineStyle,
@@ -222,6 +225,7 @@ class AnnotationState {
       penDashLength: penDashLength ?? this.penDashLength,
       penDashGap: penDashGap ?? this.penDashGap,
       lineSnapMode: lineSnapMode ?? this.lineSnapMode,
+      alignmentSnapEnabled: alignmentSnapEnabled ?? this.alignmentSnapEnabled,
       lineColor: lineColor ?? this.lineColor,
       lineThickness: lineThickness ?? this.lineThickness,
       lineStyle: lineStyle ?? this.lineStyle,
@@ -276,6 +280,7 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
   static const String _keyPenDashLength = 'cesium_tool_settings_v1_pen_dash_length';
   static const String _keyPenDashGap = 'cesium_tool_settings_v1_pen_dash_gap';
   static const String _keyLineSnapMode = 'cesium_tool_settings_v1_line_snap_mode';
+  static const String _keyAlignmentSnapEnabled = 'cesium_tool_settings_v1_alignment_snap_enabled';
   static const String _keyLineColor = 'cesium_tool_settings_v1_line_color';
   static const String _keyLineThickness = 'cesium_tool_settings_v1_line_thickness';
   static const String _keyLineStyle = 'cesium_tool_settings_v1_line_style';
@@ -379,6 +384,12 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
           : (_enumByName(
                   LineSnapMode.values, prefs.getString(_keyLineSnapMode)) ??
               state.lineSnapMode);
+
+      final savedAlignmentSnap = prefs.getBool(_keyAlignmentSnapEnabled);
+      final alignmentSnapEnabled =
+          modified.contains(_keyAlignmentSnapEnabled) || savedAlignmentSnap == null
+              ? state.alignmentSnapEnabled
+              : savedAlignmentSnap;
 
       final lineColorInt = prefs.getInt(_keyLineColor);
       final lineColor = modified.contains(_keyLineColor) || lineColorInt == null
@@ -485,6 +496,7 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
         penDashLength: penDashLength,
         penDashGap: penDashGap,
         lineSnapMode: lineSnapMode,
+        alignmentSnapEnabled: alignmentSnapEnabled,
         lineColor: lineColor,
         lineThickness: lineThickness,
         lineStyle: lineStyle,
@@ -1046,6 +1058,11 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
   void setLineSnapMode(LineSnapMode mode) {
     state = state.copyWith(lineSnapMode: mode);
     unawaited(_saveSetting(_keyLineSnapMode, (p) => p.setString(_keyLineSnapMode, mode.name)));
+  }
+
+  void setAlignmentSnapEnabled(bool enabled) {
+    state = state.copyWith(alignmentSnapEnabled: enabled);
+    unawaited(_saveSetting(_keyAlignmentSnapEnabled, (p) => p.setBool(_keyAlignmentSnapEnabled, enabled)));
   }
 
   void setLineColor(Color color) {

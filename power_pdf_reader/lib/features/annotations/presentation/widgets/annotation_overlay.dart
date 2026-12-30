@@ -75,6 +75,10 @@ class _LiveDrawNotifier extends ChangeNotifier {
   // للتظليل المستطيل الحي
   Rect? liveDragRect;
 
+  // خطوط المحاذاة التلقائية (Smart Guides)
+  double? snapGuideX;
+  double? snapGuideY;
+
   // لأداة الخط المستقيم الحي
   Offset? lineStart;
   Offset? lineEnd;
@@ -115,6 +119,8 @@ class _LiveDrawNotifier extends ChangeNotifier {
     singlePoint = null;
     pointCount = 0;
     liveDragRect = null;
+    snapGuideX = null;
+    snapGuideY = null;
     lineStart = null;
     lineEnd = null;
     lineAngleDeg = 0.0;
@@ -160,6 +166,8 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
   Offset? _shapeDragStart;
   Offset? _shapeDragCurrent;
   Offset? _lineStart;
+  final List<double> _snapTargetXs = [];
+  final List<double> _snapTargetYs = [];
   Offset? _dragStartScreen;
   Offset? _resizeAnchorScreen;
   Offset? _resizeInitialVec;
@@ -470,11 +478,26 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
 
     if (state.isLineToolActive) {
       _activePointerId = event.pointer;
-      _lineStart = localPos;
+      var startPos = localPos;
+      double? guideX;
+      double? guideY;
+      if (state.alignmentSnapEnabled) {
+        _collectSnapTargets(state);
+        final snapped = _snapPointToGuides(localPos);
+        startPos = snapped.point;
+        guideX = snapped.guideX;
+        guideY = snapped.guideY;
+      } else {
+        _snapTargetXs.clear();
+        _snapTargetYs.clear();
+      }
+      _lineStart = startPos;
       _liveNotifier
         ..mode = _LiveMode.line
-        ..lineStart = localPos
-        ..lineEnd = localPos
+        ..lineStart = startPos
+        ..lineEnd = startPos
+        ..snapGuideX = guideX
+        ..snapGuideY = guideY
         ..lineAngleDeg = 0.0
         ..lineArrowStart = state.lineArrowStart
         ..lineArrowEnd = state.lineArrowEnd
@@ -517,13 +540,28 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
       _liveNotifier.notify();
     } else {
       _activePointerId = event.pointer;
-      _shapeDragStart = localPos;
-      _shapeDragCurrent = localPos;
+      var startPos = localPos;
+      double? guideX;
+      double? guideY;
+      if (state.alignmentSnapEnabled) {
+        _collectSnapTargets(state);
+        final snapped = _snapPointToGuides(localPos);
+        startPos = snapped.point;
+        guideX = snapped.guideX;
+        guideY = snapped.guideY;
+      } else {
+        _snapTargetXs.clear();
+        _snapTargetYs.clear();
+      }
+      _shapeDragStart = startPos;
+      _shapeDragCurrent = startPos;
 
       _liveNotifier
         ..mode = _LiveMode.rect
         ..liveInkPath = null
-        ..liveDragRect = Rect.fromPoints(localPos, localPos)
+        ..liveDragRect = Rect.fromPoints(startPos, startPos)
+        ..snapGuideX = guideX
+        ..snapGuideY = guideY
         ..color = state.highlighterColor
         ..opacity = state.highlighterOpacity
         ..blendMode = state.activeBlendMode.flutterBlendMode;
@@ -626,9 +664,33 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
 
     if (_liveNotifier.mode == _LiveMode.line && _lineStart != null) {
       final snapped = _snapLineEnd(_lineStart!, localPos, state.lineSnapMode);
+      var endPos = snapped.end;
+      double? guideX;
+      double? guideY;
+      if (state.alignmentSnapEnabled) {
+        if (state.lineSnapMode == LineSnapMode.orthogonal) {
+          final isHorizontal = (endPos.dy - _lineStart!.dy).abs() <=
+              (endPos.dx - _lineStart!.dx).abs();
+          final align = _snapPointToGuides(
+            endPos,
+            snapX: isHorizontal,
+            snapY: !isHorizontal,
+          );
+          endPos = align.point;
+          guideX = align.guideX;
+          guideY = align.guideY;
+        } else {
+          final align = _snapPointToGuides(endPos);
+          endPos = align.point;
+          guideX = align.guideX;
+          guideY = align.guideY;
+        }
+      }
       _liveNotifier
-        ..lineEnd = snapped.end
-        ..lineAngleDeg = snapped.angleDeg;
+        ..lineEnd = endPos
+        ..lineAngleDeg = snapped.angleDeg
+        ..snapGuideX = guideX
+        ..snapGuideY = guideY;
       _liveNotifier.notify();
     } else if (_liveNotifier.mode == _LiveMode.ink) {
       final last = _liveNotifier.lastPoint;
@@ -647,8 +709,20 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
       _activeScreenPoints.add(localPos);
       _liveNotifier.notify();
     } else if (_liveNotifier.mode == _LiveMode.rect && _shapeDragStart != null) {
-      _shapeDragCurrent = localPos;
-      _liveNotifier.liveDragRect = Rect.fromPoints(_shapeDragStart!, localPos);
+      var currentPos = localPos;
+      double? guideX;
+      double? guideY;
+      if (state.alignmentSnapEnabled) {
+        final align = _snapPointToGuides(localPos);
+        currentPos = align.point;
+        guideX = align.guideX;
+        guideY = align.guideY;
+      }
+      _shapeDragCurrent = currentPos;
+      _liveNotifier
+        ..liveDragRect = Rect.fromPoints(_shapeDragStart!, currentPos)
+        ..snapGuideX = guideX
+        ..snapGuideY = guideY;
       _liveNotifier.notify();
     }
   }
@@ -1050,6 +1124,85 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
       }
     }
     return best;
+  }
+
+  void _collectSnapTargets(AnnotationState state) {
+    _snapTargetXs.clear();
+    _snapTargetYs.clear();
+
+    for (final a in state.annotations) {
+      if (a.pageNumber != widget.pageNumber) continue;
+      final r = CoordinateConverter.pdfRectToScreenRect(
+        pdfRect: a.pdfRect,
+        pageSizeOnScreen: widget.pageSizeOnScreen,
+        originalPdfPageSize: widget.originalPdfPageSize,
+      );
+      _snapTargetXs
+        ..add(r.left)
+        ..add(r.right);
+      _snapTargetYs
+        ..add(r.top)
+        ..add(r.bottom);
+    }
+
+    for (final s in state.inkStrokes) {
+      if (s.pageNumber != widget.pageNumber) continue;
+      if (s.brushType != BrushType.ballpoint || s.points.length != 2) continue;
+      final p0 = CoordinateConverter.pdfPointToScreen(
+        pdfPoint: s.points[0].offset,
+        pageSizeOnScreen: widget.pageSizeOnScreen,
+        originalPdfPageSize: widget.originalPdfPageSize,
+      );
+      final p1 = CoordinateConverter.pdfPointToScreen(
+        pdfPoint: s.points[1].offset,
+        pageSizeOnScreen: widget.pageSizeOnScreen,
+        originalPdfPageSize: widget.originalPdfPageSize,
+      );
+      _snapTargetXs
+        ..add(p0.dx)
+        ..add(p1.dx);
+      _snapTargetYs
+        ..add(p0.dy)
+        ..add(p1.dy);
+    }
+  }
+
+  ({Offset point, double? guideX, double? guideY}) _snapPointToGuides(
+    Offset pt, {
+    bool snapX = true,
+    bool snapY = true,
+    double threshold = 10.0,
+  }) {
+    double x = pt.dx;
+    double y = pt.dy;
+    double? guideX;
+    double? guideY;
+
+    if (snapX && _snapTargetXs.isNotEmpty) {
+      double bestDist = threshold;
+      for (final tx in _snapTargetXs) {
+        final d = (pt.dx - tx).abs();
+        if (d <= bestDist) {
+          bestDist = d;
+          x = tx;
+          guideX = tx;
+        }
+      }
+    }
+
+    if (snapY && _snapTargetYs.isNotEmpty) {
+      double bestDist = threshold;
+      for (final ty in _snapTargetYs) {
+        final d = (pt.dy - ty).abs();
+        if (d <= bestDist) {
+          bestDist = d;
+          y = ty;
+          guideY = ty;
+        }
+      }
+    }
+
+    return (point: Offset(x, y), guideX: guideX, guideY: guideY);
   }
 
   static ({Offset end, double angleDeg}) _snapLineEnd(
@@ -1797,6 +1950,7 @@ class _LiveDrawingPainter extends CustomPainter {
     if (notifier.mode == _LiveMode.line &&
         notifier.lineStart != null &&
         notifier.lineEnd != null) {
+      _drawSnapGuides(canvas, size, notifier.snapGuideX, notifier.snapGuideY);
       final start = notifier.lineStart!;
       final end = notifier.lineEnd!;
       final linePaint = Paint()
@@ -1969,6 +2123,7 @@ class _LiveDrawingPainter extends CustomPainter {
 
     // 4. رسم التظليل المستطيل الحي
     if (notifier.mode == _LiveMode.rect && notifier.liveDragRect != null) {
+      _drawSnapGuides(canvas, size, notifier.snapGuideX, notifier.snapGuideY);
       final rect = notifier.liveDragRect!;
       final fillPaint = Paint()
         ..color = notifier.color.withOpacity(notifier.opacity)
@@ -1981,6 +2136,37 @@ class _LiveDrawingPainter extends CustomPainter {
         ..style = PaintingStyle.stroke
         ..strokeWidth = 1.0;
       canvas.drawRect(rect, borderPaint);
+    }
+  }
+
+  static void _drawSnapGuides(
+    Canvas canvas,
+    Size size,
+    double? guideX,
+    double? guideY,
+  ) {
+    if (guideX == null && guideY == null) return;
+    final guidePaint = Paint()
+      ..color = const Color(0xFF40C4FF).withOpacity(0.85)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.1;
+    if (guideX != null) {
+      _drawDashedPolyline(
+        canvas,
+        [Offset(guideX, 0), Offset(guideX, size.height)],
+        guidePaint,
+        dash: 5.0,
+        gap: 4.0,
+      );
+    }
+    if (guideY != null) {
+      _drawDashedPolyline(
+        canvas,
+        [Offset(0, guideY), Offset(size.width, guideY)],
+        guidePaint,
+        dash: 5.0,
+        gap: 4.0,
+      );
     }
   }
 

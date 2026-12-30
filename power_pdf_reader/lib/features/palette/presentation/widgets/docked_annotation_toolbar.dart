@@ -173,6 +173,7 @@ class DockedAnnotationToolbar extends ConsumerWidget {
     } else if (openPanel == AnnotationType.line) {
       optionsPanel = _LineOptionsPanel(
         snapMode: state.lineSnapMode,
+        alignmentSnapEnabled: state.alignmentSnapEnabled,
         color: state.lineColor,
         thickness: state.lineThickness,
         lineStyle: state.lineStyle,
@@ -181,6 +182,7 @@ class DockedAnnotationToolbar extends ConsumerWidget {
         arrowStart: state.lineArrowStart,
         arrowEnd: state.lineArrowEnd,
         onSnapModeChanged: notifier.setLineSnapMode,
+        onAlignmentSnapChanged: notifier.setAlignmentSnapEnabled,
         onColorChanged: notifier.setLineColor,
         onThicknessChanged: notifier.setLineThickness,
         onLineStyleChanged: notifier.setLineStyle,
@@ -195,9 +197,11 @@ class DockedAnnotationToolbar extends ConsumerWidget {
         color: state.highlighterColor,
         opacity: state.highlighterOpacity,
         blendMode: state.activeBlendMode,
+        alignmentSnapEnabled: state.alignmentSnapEnabled,
         onColorChanged: notifier.setHighlighterColor,
         onOpacityChanged: notifier.setHighlighterOpacity,
         onBlendModeChanged: notifier.setBlendMode,
+        onAlignmentSnapChanged: notifier.setAlignmentSnapEnabled,
         onClose: () => ref.read(openToolPanelProvider.notifier).state = null,
       );
     } else if (openPanel == AnnotationType.eraser) {
@@ -691,6 +695,7 @@ class _EraserOptionsPanel extends StatelessWidget {
 /// لوحة خيارات أداة الخط المستقيم (إعدادات مستقلة عن القلم: الزوايا + اللون + السُمك + متصل/متقطع)
 class _LineOptionsPanel extends ConsumerWidget {
   final LineSnapMode snapMode;
+  final bool alignmentSnapEnabled;
   final Color color;
   final double thickness;
   final StrokeLineStyle lineStyle;
@@ -699,6 +704,7 @@ class _LineOptionsPanel extends ConsumerWidget {
   final bool arrowStart;
   final bool arrowEnd;
   final ValueChanged<LineSnapMode> onSnapModeChanged;
+  final ValueChanged<bool> onAlignmentSnapChanged;
   final ValueChanged<Color> onColorChanged;
   final ValueChanged<double> onThicknessChanged;
   final ValueChanged<StrokeLineStyle> onLineStyleChanged;
@@ -712,6 +718,7 @@ class _LineOptionsPanel extends ConsumerWidget {
 
   const _LineOptionsPanel({
     required this.snapMode,
+    required this.alignmentSnapEnabled,
     required this.color,
     required this.thickness,
     required this.lineStyle,
@@ -720,6 +727,7 @@ class _LineOptionsPanel extends ConsumerWidget {
     required this.arrowStart,
     required this.arrowEnd,
     required this.onSnapModeChanged,
+    required this.onAlignmentSnapChanged,
     required this.onColorChanged,
     required this.onThicknessChanged,
     required this.onLineStyleChanged,
@@ -800,32 +808,56 @@ class _LineOptionsPanel extends ConsumerWidget {
           ),
           const SizedBox(height: 10),
 
-          // أوضاع تثبيت زاوية الخط (90° افتراضي / 45° / حر)
-          Row(
-            children: [
-              for (final entry in const [
-                (LineSnapMode.orthogonal, '90° (أفقي/رأسي)'),
-                (LineSnapMode.diagonal45, '45°'),
-                (LineSnapMode.free, 'حر'),
-              ]) ...[
-                ChoiceChip(
+          // أوضاع تثبيت زاوية الخط (90° افتراضي / 45° / حر) + محاذاة تلقائية
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (final entry in const [
+                  (LineSnapMode.orthogonal, '90° (أفقي/رأسي)'),
+                  (LineSnapMode.diagonal45, '45°'),
+                  (LineSnapMode.free, 'حر'),
+                ]) ...[
+                  ChoiceChip(
+                    label: Text(
+                      entry.$2,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                        color: snapMode == entry.$1 ? Colors.black : Colors.white70,
+                      ),
+                    ),
+                    selected: snapMode == entry.$1,
+                    selectedColor: Colors.amber,
+                    backgroundColor: const Color(0xFF333333),
+                    visualDensity: VisualDensity.compact,
+                    onSelected: (_) => onSnapModeChanged(entry.$1),
+                  ),
+                  const SizedBox(width: 6),
+                ],
+                FilterChip(
+                  avatar: Icon(
+                    Icons.align_horizontal_left_rounded,
+                    size: 14,
+                    color: alignmentSnapEnabled ? Colors.black : Colors.white70,
+                  ),
                   label: Text(
-                    entry.$2,
+                    'محاذاة',
                     style: TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.bold,
-                      color: snapMode == entry.$1 ? Colors.black : Colors.white70,
+                      color: alignmentSnapEnabled ? Colors.black : Colors.white70,
                     ),
                   ),
-                  selected: snapMode == entry.$1,
-                  selectedColor: Colors.amber,
+                  selected: alignmentSnapEnabled,
+                  selectedColor: const Color(0xFF40C4FF),
                   backgroundColor: const Color(0xFF333333),
+                  showCheckmark: false,
                   visualDensity: VisualDensity.compact,
-                  onSelected: (_) => onSnapModeChanged(entry.$1),
+                  onSelected: onAlignmentSnapChanged,
                 ),
-                const SizedBox(width: 6),
               ],
-            ],
+            ),
           ),
           const SizedBox(height: 10),
 
@@ -1415,18 +1447,22 @@ class _HighlighterOptionsPanel extends ConsumerWidget {
   final Color color;
   final double opacity;
   final AnnotationBlendMode blendMode;
+  final bool alignmentSnapEnabled;
   final ValueChanged<Color> onColorChanged;
   final ValueChanged<double> onOpacityChanged;
   final ValueChanged<AnnotationBlendMode> onBlendModeChanged;
+  final ValueChanged<bool> onAlignmentSnapChanged;
   final VoidCallback onClose;
 
   const _HighlighterOptionsPanel({
     required this.color,
     required this.opacity,
     required this.blendMode,
+    required this.alignmentSnapEnabled,
     required this.onColorChanged,
     required this.onOpacityChanged,
     required this.onBlendModeChanged,
+    required this.onAlignmentSnapChanged,
     required this.onClose,
   });
 
@@ -1566,6 +1602,28 @@ class _HighlighterOptionsPanel extends ConsumerWidget {
               Text(
                 '${(opacity * 100).round()}%',
                 style: const TextStyle(fontSize: 11, color: Colors.white70),
+              ),
+              const SizedBox(width: 8),
+              FilterChip(
+                avatar: Icon(
+                  Icons.align_horizontal_left_rounded,
+                  size: 14,
+                  color: alignmentSnapEnabled ? Colors.black : Colors.white70,
+                ),
+                label: Text(
+                  'محاذاة',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                    color: alignmentSnapEnabled ? Colors.black : Colors.white70,
+                  ),
+                ),
+                selected: alignmentSnapEnabled,
+                selectedColor: const Color(0xFF40C4FF),
+                backgroundColor: const Color(0xFF333333),
+                showCheckmark: false,
+                visualDensity: VisualDensity.compact,
+                onSelected: onAlignmentSnapChanged,
               ),
             ],
           ),
