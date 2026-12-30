@@ -1,10 +1,10 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../../../annotations/domain/models/pdf_annotation.dart';
-import '../../data/stamp_storage_service.dart';
-import '../../domain/models/custom_stamp.dart';
-import '../controllers/stamp_controller.dart';
+import '../../annotations/domain/models/pdf_annotation.dart';
+import '../data/stamp_storage_service.dart';
+import '../domain/models/custom_stamp.dart';
+import 'controllers/stamp_controller.dart';
 
 /// شاشة إدارة الأختام المخصصة (التصنيفات، الاستيراد، إعادة الترتيب، التصدير/الاستيراد كـ .cstamps)
 class StampManagerScreen extends ConsumerStatefulWidget {

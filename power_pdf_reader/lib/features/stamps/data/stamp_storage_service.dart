@@ -7,7 +7,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
-import '../../domain/models/custom_stamp.dart';
+import '../domain/models/custom_stamp.dart';
 
 /// خدمة التخزين المحلي للأختام المخصصة + تصدير واستيراد حزمة `.cstamps` الثنائية
 ///
