@@ -55,12 +55,12 @@ jobs:
       - name: 🔨 Build Universal Release APK (Fat APK)
         run: |
           cd ${{ env.PROJECT_DIR }}
-          flutter build apk --release
+          flutter build apk --release --build-number=${{ github.run_number }}
 
       - name: 🔨 Build Split ABI APKs (Smaller file size for arm64)
         run: |
           cd ${{ env.PROJECT_DIR }}
-          flutter build apk --release --split-per-abi
+          flutter build apk --release --split-per-abi --build-number=${{ github.run_number }}
 
       - name: 📤 Upload Universal APK as Artifact
         uses: actions/upload-artifact@v4
