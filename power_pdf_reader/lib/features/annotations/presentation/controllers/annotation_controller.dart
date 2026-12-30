@@ -10,6 +10,7 @@ import '../../../../core/utils/coordinate_converter.dart';
 import '../../data/annotation_storage_service.dart';
 import '../../data/pdf_incremental_saver.dart';
 import '../../domain/models/pdf_annotation.dart';
+import '../../../stamps/data/stamp_storage_service.dart';
 import '../../../drawing_engine/domain/models/brush_type.dart';
 import '../../../drawing_engine/domain/models/ink_point.dart';
 
@@ -146,6 +147,7 @@ class AnnotationState {
   bool get isDrawingActive => activeTool != null;
   bool get isLassoActive => activeTool == AnnotationType.lasso;
   bool get isLineToolActive => activeTool == AnnotationType.line;
+  bool get isStampToolActive => activeTool == AnnotationType.stamp;
   bool get hasSelection =>
       selectedAnnotationIds.isNotEmpty || selectedInkStrokeIds.isNotEmpty;
   bool get isInkDrawingActive =>
@@ -721,6 +723,27 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     }
   }
 
+  Future<Map<String, PdfStampImageData>> _prepareStampImagesForPdf(
+    List<PdfAnnotation> annotations,
+  ) async {
+    final neededIds = annotations
+        .where((a) => a.type == AnnotationType.stamp && a.stampId != null)
+        .map((a) => a.stampId!)
+        .toSet();
+    if (neededIds.isEmpty) return const {};
+
+    final result = <String, PdfStampImageData>{};
+    for (final id in neededIds) {
+      final pngBytes = await StampStorageService.readStampBytes('stamp_$id.png');
+      if (pngBytes == null || pngBytes.isEmpty) continue;
+      final decoded = await PdfIncrementalSaver.decodePngForPdf(pngBytes);
+      if (decoded != null) {
+        result[id] = decoded;
+      }
+    }
+    return result;
+  }
+
   Future<String> _loadAnnotationAuthor() async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -812,11 +835,13 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     }
 
     final author = await _loadAnnotationAuthor();
+    final stampImages = await _prepareStampImagesForPdf(annotationsSnapshot);
     final pdfResult = await PdfIncrementalSaver.saveIncrementalAnnotations(
       filePath: path,
       newAnnotations: annotationsSnapshot,
       newInkStrokes: strokesSnapshot,
       deletedIds: deletedSnapshot,
+      stampImages: stampImages,
       author: author,
     );
 
@@ -931,11 +956,13 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     );
 
     final author = await _loadAnnotationAuthor();
+    final stampImages = await _prepareStampImagesForPdf(annotationsSnapshot);
     final pdfResult = await PdfIncrementalSaver.saveIncrementalAnnotations(
       filePath: path,
       newAnnotations: annotationsSnapshot,
       newInkStrokes: strokesSnapshot,
       deletedIds: deletedSnapshot,
+      stampImages: stampImages,
       author: author,
     );
     if (!pdfResult.success) return null;
@@ -1512,6 +1539,37 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       isDirty: true,
       canUndo: true,
       canRedo: false,
+      pdfSyncStatus: state.isReadOnly ? PdfSyncStatus.error : PdfSyncStatus.draftOnly,
+    );
+    _syncAfterSelectionMutation(prevPending, newPending);
+  }
+
+  void rotateSelection(double deltaRadians) {
+    if (!state.hasSelection || !deltaRadians.isFinite || deltaRadians.abs() < 1e-4) {
+      return;
+    }
+    _pushHistorySnapshot();
+
+    final prevPending = state.pendingDeletedIds;
+    final newSelectedAnnots = <String>{};
+    final updatedAnnots = state.annotations.map((a) {
+      if (!state.selectedAnnotationIds.contains(a.id)) return a;
+      final newId = _nextId();
+      newSelectedAnnots.add(newId);
+      return a.copyWith(
+        id: newId,
+        rotation: a.rotation + deltaRadians,
+      );
+    }).toList();
+
+    final newPending = _computePendingDeletedIds(updatedAnnots, state.inkStrokes);
+    state = state.copyWith(
+      annotations: updatedAnnots,
+      selectedAnnotationIds: newSelectedAnnots,
+      pendingDeletedIds: newPending,
+      canUndo: _undoStack.isNotEmpty,
+      canRedo: _redoStack.isNotEmpty,
+      isDirty: true,
       pdfSyncStatus: state.isReadOnly ? PdfSyncStatus.error : PdfSyncStatus.draftOnly,
     );
     _syncAfterSelectionMutation(prevPending, newPending);

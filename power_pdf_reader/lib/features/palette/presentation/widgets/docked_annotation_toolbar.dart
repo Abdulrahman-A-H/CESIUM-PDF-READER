@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -6,6 +7,9 @@ import 'package:power_pdf_reader/features/annotations/domain/models/pdf_annotati
 import 'package:power_pdf_reader/features/annotations/presentation/controllers/annotation_controller.dart';
 import 'package:power_pdf_reader/features/annotations/presentation/widgets/blend_mode_selector_dialog.dart';
 import 'package:power_pdf_reader/features/drawing_engine/domain/models/ink_point.dart';
+import 'package:power_pdf_reader/features/stamps/data/stamp_storage_service.dart';
+import 'package:power_pdf_reader/features/stamps/presentation/controllers/stamp_controller.dart';
+import 'package:power_pdf_reader/features/stamps/presentation/stamp_manager_screen.dart';
 import 'advanced_color_picker_sheet.dart';
 import 'animated_tool_item.dart';
 
@@ -212,6 +216,10 @@ class DockedAnnotationToolbar extends ConsumerWidget {
         onSizeChanged: notifier.setEraserSize,
         onClose: () => ref.read(openToolPanelProvider.notifier).state = null,
       );
+    } else if (openPanel == AnnotationType.stamp) {
+      optionsPanel = _StampPickerPanel(
+        onClose: () => ref.read(openToolPanelProvider.notifier).state = null,
+      );
     }
 
     final bar = Container(
@@ -292,7 +300,20 @@ class DockedAnnotationToolbar extends ConsumerWidget {
               ),
               const SizedBox(width: 6),
 
-              // 4. أداة الممحاة (Stroke / Pixel Erasing)
+              // 4. أداة الأختام المخصصة (Custom PNG Stamps)
+              _ToolBadgeButton(
+                icon: Icons.approval_outlined,
+                label: 'ختم',
+                badgeColor: const Color(0xFF40C4FF),
+                subLabel: 'PNG',
+                isSelected: state.activeTool == AnnotationType.stamp,
+                isPanelOpen: openPanel == AnnotationType.stamp,
+                isAtTop: isAtTop,
+                onTap: () => toggleToolWithPanel(AnnotationType.stamp),
+              ),
+              const SizedBox(width: 6),
+
+              // 5. أداة الممحاة (Stroke / Pixel Erasing)
               _ToolBadgeButton(
                 icon: Icons.cleaning_services_rounded,
                 label: 'ممحاة',
@@ -1812,6 +1833,155 @@ class _ColorWheelTrigger extends StatelessWidget {
           shape: BoxShape.circle,
           border: Border.all(color: Colors.white.withOpacity(0.6), width: 1.5),
         ),
+      ),
+    );
+  }
+}
+
+/// لوحة اختيار سريعة للأختام المخصصة داخل شريط أدوات قارئ الـ PDF
+class _StampPickerPanel extends ConsumerWidget {
+  final VoidCallback onClose;
+
+  const _StampPickerPanel({required this.onClose});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final stampState = ref.watch(stampLibraryProvider);
+    final stampNotifier = ref.read(stampLibraryProvider.notifier);
+    final catStamps = stampState.stampsInCategory(stampState.activeCategoryId);
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+      decoration: BoxDecoration(
+        color: const Color(0xFF252525),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: Colors.white.withOpacity(0.12)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.45),
+            blurRadius: 16,
+            offset: const Offset(0, -4),
+          ),
+        ],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.approval_outlined, size: 16, color: Color(0xFF40C4FF)),
+              const SizedBox(width: 6),
+              const Text(
+                'الأختام المخصصة',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+              ),
+              const Spacer(),
+              TextButton.icon(
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                ),
+                onPressed: () => StampManagerScreen.open(context),
+                icon: const Icon(Icons.settings_outlined, size: 15),
+                label: const Text('إدارة', style: TextStyle(fontSize: 12)),
+              ),
+              InkWell(
+                onTap: onClose,
+                borderRadius: BorderRadius.circular(12),
+                child: const Padding(
+                  padding: EdgeInsets.all(4),
+                  child: Icon(Icons.close_rounded, size: 18, color: Colors.white54),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (final cat in stampState.categories) ...[
+                  ChoiceChip(
+                    label: Text(
+                      cat.name,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                        color: stampState.activeCategoryId == cat.id
+                            ? Colors.black
+                            : Colors.white70,
+                      ),
+                    ),
+                    selected: stampState.activeCategoryId == cat.id,
+                    selectedColor: const Color(0xFF40C4FF),
+                    backgroundColor: const Color(0xFF333333),
+                    visualDensity: VisualDensity.compact,
+                    onSelected: (_) => stampNotifier.setActiveCategory(cat.id),
+                  ),
+                  const SizedBox(width: 6),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+          if (catStamps.isEmpty)
+            Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    'لا توجد أختام بعد. اضغط "إدارة" لإضافة صور PNG.',
+                    style: TextStyle(fontSize: 11, color: Colors.white54),
+                  ),
+                ),
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  ),
+                  onPressed: () => StampManagerScreen.open(context),
+                  icon: const Icon(Icons.add_photo_alternate_outlined, size: 16),
+                  label: const Text('إضافة', style: TextStyle(fontSize: 12)),
+                ),
+              ],
+            )
+          else
+            SizedBox(
+              height: 68,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: catStamps.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 8),
+                itemBuilder: (context, index) {
+                  final stamp = catStamps[index];
+                  final isSel = stampState.selectedStampId == stamp.id;
+                  return InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: () => stampNotifier.selectStamp(stamp.id),
+                    child: Container(
+                      width: 64,
+                      padding: const EdgeInsets.all(4),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFEEEEEE),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: isSel ? const Color(0xFF40C4FF) : Colors.transparent,
+                          width: 2.5,
+                        ),
+                      ),
+                      child: FutureBuilder<File>(
+                        future: StampStorageService.getStampFile(stamp.fileName),
+                        builder: (_, snap) => snap.hasData
+                            ? Image.file(snap.data!, fit: BoxFit.contain)
+                            : const SizedBox.shrink(),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+        ],
       ),
     );
   }

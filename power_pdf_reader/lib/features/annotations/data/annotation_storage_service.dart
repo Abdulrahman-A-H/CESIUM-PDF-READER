@@ -217,6 +217,8 @@ class AnnotationStorageService {
       'blendMode': a.blendMode.name,
       'isFilled': a.isFilled,
       'strokeWidth': a.strokeWidth,
+      if (a.stampId != null) 'stampId': a.stampId,
+      if (a.rotation != 0.0) 'rotation': a.rotation,
       'createdAt': a.createdAt.millisecondsSinceEpoch,
     };
   }
@@ -246,6 +248,8 @@ class AnnotationStorageService {
         blendMode: blendMode,
         isFilled: m['isFilled'] as bool? ?? true,
         strokeWidth: (m['strokeWidth'] as num?)?.toDouble() ?? 2.0,
+        stampId: m['stampId'] as String?,
+        rotation: (m['rotation'] as num?)?.toDouble() ?? 0.0,
         createdAt: DateTime.fromMillisecondsSinceEpoch(m['createdAt'] as int? ?? 0),
       );
     } catch (_) {

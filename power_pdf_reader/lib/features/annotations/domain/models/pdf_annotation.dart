@@ -45,6 +45,7 @@ enum AnnotationType {
   eraser,            // ممحاة ذكية
   lasso,             // أداة التحديد الحر (Lasso)
   line,              // أداة الخط المستقيم مع تثبيت الزوايا
+  stamp,             // أداة الأختام المخصصة (PNG Stamps)
 }
 
 /// نموذج كائن التعليق التوضيحي للـ PDF (PDF Annotation)
@@ -58,6 +59,8 @@ class PdfAnnotation {
   final AnnotationBlendMode blendMode;
   final bool isFilled;
   final double strokeWidth;
+  final String? stampId;
+  final double rotation; // زاوية الدوران بالراديان (للأختام)
   final DateTime createdAt;
 
   const PdfAnnotation({
@@ -70,6 +73,8 @@ class PdfAnnotation {
     this.blendMode = AnnotationBlendMode.multiply,
     this.isFilled = true,
     this.strokeWidth = 2.0,
+    this.stampId,
+    this.rotation = 0.0,
     required this.createdAt,
   });
 
@@ -83,6 +88,8 @@ class PdfAnnotation {
     AnnotationBlendMode? blendMode,
     bool? isFilled,
     double? strokeWidth,
+    String? stampId,
+    double? rotation,
     DateTime? createdAt,
   }) {
     return PdfAnnotation(
@@ -95,6 +102,8 @@ class PdfAnnotation {
       blendMode: blendMode ?? this.blendMode,
       isFilled: isFilled ?? this.isFilled,
       strokeWidth: strokeWidth ?? this.strokeWidth,
+      stampId: stampId ?? this.stampId,
+      rotation: rotation ?? this.rotation,
       createdAt: createdAt ?? this.createdAt,
     );
   }

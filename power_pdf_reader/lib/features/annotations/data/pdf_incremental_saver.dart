@@ -3,10 +3,26 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import '../domain/models/pdf_annotation.dart';
 import '../../drawing_engine/domain/models/brush_type.dart';
 import '../../drawing_engine/domain/models/ink_point.dart';
+
+/// بيانات صورة ختم PNG جاهزة للتضمين داخل الـ PDF (قابلة للتمرير إلى Isolate خلفي)
+class PdfStampImageData {
+  final int width;
+  final int height;
+  final Uint8List rgbCompressed;
+  final Uint8List? alphaCompressed;
+
+  const PdfStampImageData({
+    required this.width,
+    required this.height,
+    required this.rgbCompressed,
+    this.alphaCompressed,
+  });
+}
 
 enum PdfSaveErrorCode {
   none,
@@ -339,6 +355,51 @@ class PdfIncrementalSaver {
                     }
                     parsedFromMeta = true;
                   }
+                } else if (kind == 'st') {
+                  allIds.add(id);
+                  final rawRect = _readPdfRect(doc, annotBody);
+                  Rect? rect;
+                  if (decoded['rl'] is num &&
+                      decoded['rb'] is num &&
+                      decoded['rr'] is num &&
+                      decoded['rt'] is num) {
+                    rect = Rect.fromLTRB(
+                      (decoded['rl'] as num).toDouble(),
+                      (decoded['rb'] as num).toDouble(),
+                      (decoded['rr'] as num).toDouble(),
+                      (decoded['rt'] as num).toDouble(),
+                    );
+                  } else if (rawRect != null) {
+                    rect = usesTruePdfCoords ? pageGeom.pdfRectToAppRect(rawRect) : rawRect;
+                  }
+                  if (rect != null) {
+                    final bmName = decoded['bm'] as String?;
+                    final blendMode = AnnotationBlendMode.values.firstWhere(
+                      (e) => e.name == bmName,
+                      orElse: () => AnnotationBlendMode.normal,
+                    );
+                    final opacity =
+                        ((decoded['o'] as num?)?.toDouble() ?? 1.0).clamp(0.0, 1.0).toDouble();
+                    final rotation = (decoded['rot'] as num?)?.toDouble() ?? 0.0;
+                    final stampId = decoded['sid'] as String?;
+                    final createdAtMs = (decoded['t'] as num?)?.toInt() ?? 0;
+                    annotations.add(
+                      PdfAnnotation(
+                        id: id,
+                        pageNumber: pageNumber,
+                        type: AnnotationType.stamp,
+                        pdfRect: rect,
+                        color: Colors.white,
+                        opacity: opacity,
+                        blendMode: blendMode,
+                        isFilled: true,
+                        stampId: stampId,
+                        rotation: rotation,
+                        createdAt: DateTime.fromMillisecondsSinceEpoch(createdAtMs),
+                      ),
+                    );
+                  }
+                  parsedFromMeta = true;
                 } else if (kind == 'sq') {
                   allIds.add(id);
                   final rawRect = _readPdfRect(doc, annotBody);
@@ -609,17 +670,60 @@ class PdfIncrementalSaver {
     }
   }
 
+  /// فك صورة PNG على الـ main isolate وتحويلها إلى RGB + SMask مضغوطين بـ FlateDecode
+  static Future<PdfStampImageData?> decodePngForPdf(Uint8List pngBytes) async {
+    try {
+      final codec = await ui.instantiateImageCodec(pngBytes);
+      final frame = await codec.getNextFrame();
+      final img = frame.image;
+      final byteData = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
+      final w = img.width;
+      final h = img.height;
+      img.dispose();
+      codec.dispose();
+      if (byteData == null || w <= 0 || h <= 0) return null;
+
+      final rgba = byteData.buffer.asUint8List();
+      final pixelCount = w * h;
+      final rgb = Uint8List(pixelCount * 3);
+      final alpha = Uint8List(pixelCount);
+      bool hasTransparency = false;
+
+      for (int i = 0; i < pixelCount; i++) {
+        final ri = i * 4;
+        final wi = i * 3;
+        rgb[wi] = rgba[ri];
+        rgb[wi + 1] = rgba[ri + 1];
+        rgb[wi + 2] = rgba[ri + 2];
+        final a = rgba[ri + 3];
+        alpha[i] = a;
+        if (a < 255) hasTransparency = true;
+      }
+
+      return PdfStampImageData(
+        width: w,
+        height: h,
+        rgbCompressed: Uint8List.fromList(zlib.encode(rgb)),
+        alphaCompressed: hasTransparency ? Uint8List.fromList(zlib.encode(alpha)) : null,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// حفظ الإضافات وضربات القلم داخل ملف الـ PDF الأصلي في Isolate خلفي حتى لا تتجمد الواجهة
   static Future<PdfSaveResult> saveIncrementalAnnotations({
     required String filePath,
     required List<PdfAnnotation> newAnnotations,
     List<InkStroke> newInkStrokes = const [],
     Set<String> deletedIds = const {},
+    Map<String, PdfStampImageData> stampImages = const {},
     String author = '',
   }) {
     final annotsCopy = List<PdfAnnotation>.from(newAnnotations, growable: false);
     final strokesCopy = List<InkStroke>.from(newInkStrokes, growable: false);
     final deletedCopy = Set<String>.from(deletedIds);
+    final stampsCopy = Map<String, PdfStampImageData>.from(stampImages);
     final trimmedAuthor = author.trim();
     return Isolate.run(
       () => _saveIncrementalAnnotationsSync(
@@ -627,6 +731,7 @@ class PdfIncrementalSaver {
         newAnnotations: annotsCopy,
         newInkStrokes: strokesCopy,
         deletedIds: deletedCopy,
+        stampImages: stampsCopy,
         author: trimmedAuthor,
       ),
     );
@@ -637,6 +742,7 @@ class PdfIncrementalSaver {
     required List<PdfAnnotation> newAnnotations,
     required List<InkStroke> newInkStrokes,
     required Set<String> deletedIds,
+    required Map<String, PdfStampImageData> stampImages,
     required String author,
   }) {
     final file = File(filePath);
@@ -686,6 +792,7 @@ class PdfIncrementalSaver {
       annotations: newAnnotations,
       inkStrokes: newInkStrokes,
       deletedIds: deletedIds,
+      stampImages: stampImages,
       author: author,
     );
 
@@ -1306,6 +1413,7 @@ class PdfIncrementalSaver {
     required List<PdfAnnotation> annotations,
     required List<InkStroke> inkStrokes,
     required Set<String> deletedIds,
+    Map<String, PdfStampImageData> stampImages = const {},
     String author = '',
   }) {
     final nowPdfDate = _formatPdfDate(DateTime.now());
@@ -1399,6 +1507,140 @@ class PdfIncrementalSaver {
         final ury = math.max(pdfRect.top, pdfRect.bottom);
         final w = math.max(1.0, urx - llx);
         final h = math.max(1.0, ury - lly);
+
+        if (annot.type == AnnotationType.stamp) {
+          final imgData = annot.stampId != null ? stampImages[annot.stampId!] : null;
+          if (imgData == null) continue;
+
+          int? smaskObjNum;
+          if (imgData.alphaCompressed != null) {
+            smaskObjNum = nextObjNum++;
+            updatedEntries[smaskObjNum] = doc.bytes.length + builder.length;
+            writeAscii('''$smaskObjNum 0 obj
+<<
+  /Type /XObject
+  /Subtype /Image
+  /Width ${imgData.width}
+  /Height ${imgData.height}
+  /ColorSpace /DeviceGray
+  /BitsPerComponent 8
+  /Filter /FlateDecode
+  /Length ${imgData.alphaCompressed!.length}
+>>
+stream
+''');
+            builder.add(imgData.alphaCompressed!);
+            writeAscii('\nendstream\nendobj\n');
+          }
+
+          final imgObjNum = nextObjNum++;
+          final smaskLine = smaskObjNum != null ? '  /SMask $smaskObjNum 0 R\n' : '';
+          updatedEntries[imgObjNum] = doc.bytes.length + builder.length;
+          writeAscii('''$imgObjNum 0 obj
+<<
+  /Type /XObject
+  /Subtype /Image
+  /Width ${imgData.width}
+  /Height ${imgData.height}
+  /ColorSpace /DeviceRGB
+  /BitsPerComponent 8
+  /Filter /FlateDecode
+$smaskLine  /Length ${imgData.rgbCompressed.length}
+>>
+stream
+''');
+          builder.add(imgData.rgbCompressed);
+          writeAscii('\nendstream\nendobj\n');
+
+          // إحداثيات المستطيل المحيط بعد التدوير حتى لا يُقص الختم في Acrobat/PDFium
+          final pdfAngle = -annot.rotation;
+          final cosA = math.cos(pdfAngle);
+          final sinA = math.sin(pdfAngle);
+          final bbW = (w * cosA.abs()) + (h * sinA.abs());
+          final bbH = (w * sinA.abs()) + (h * cosA.abs());
+          final cx = (llx + urx) * 0.5;
+          final cy = (lly + ury) * 0.5;
+          final rotLlx = cx - bbW * 0.5;
+          final rotLly = cy - bbH * 0.5;
+          final rotUrx = cx + bbW * 0.5;
+          final rotUry = cy + bbH * 0.5;
+
+          final ca = annot.opacity.toStringAsFixed(2);
+          final bmName = annot.blendMode.pdfExtGStateName;
+          final tx = bbW * 0.5;
+          final ty = bbH * 0.5;
+          final hw = w * 0.5;
+          final hh = h * 0.5;
+          final apContent =
+              'q\n/GS1 gs\n1 0 0 1 ${tx.toStringAsFixed(3)} ${ty.toStringAsFixed(3)} cm\n${cosA.toStringAsFixed(5)} ${sinA.toStringAsFixed(5)} ${(-sinA).toStringAsFixed(5)} ${cosA.toStringAsFixed(5)} 0 0 cm\n${w.toStringAsFixed(3)} 0 0 ${h.toStringAsFixed(3)} ${(-hw).toStringAsFixed(3)} ${(-hh).toStringAsFixed(3)} cm\n/Im1 Do\nQ\n';
+
+          updatedEntries[apObjNum] = doc.bytes.length + builder.length;
+          writeAscii('''$apObjNum 0 obj
+<<
+  /Type /XObject
+  /Subtype /Form
+  /FormType 1
+  /BBox [0 0 ${bbW.toStringAsFixed(2)} ${bbH.toStringAsFixed(2)}]
+  /Matrix [1 0 0 1 0 0]
+  /Resources <<
+    /ExtGState <<
+      /GS1 <<
+        /Type /ExtGState
+        /BM $bmName
+        /CA $ca
+        /ca $ca
+      >>
+    >>
+    /XObject <<
+      /Im1 $imgObjNum 0 R
+    >>
+  >>
+  /Length ${apContent.length}
+>>
+stream
+${apContent}endstream
+endobj
+''');
+
+          final rectStr =
+              '${rotLlx.toStringAsFixed(2)} ${rotLly.toStringAsFixed(2)} ${rotUrx.toStringAsFixed(2)} ${rotUry.toStringAsFixed(2)}';
+          final metaEncoded = _encodeCesiumMeta({
+            'k': 'st',
+            'cs': 1,
+            'sid': annot.stampId,
+            'bm': annot.blendMode.name,
+            'o': annot.opacity,
+            'rot': annot.rotation,
+            'rl': annot.pdfRect.left,
+            'rb': annot.pdfRect.bottom,
+            'rr': annot.pdfRect.right,
+            'rt': annot.pdfRect.top,
+            't': annot.createdAt.millisecondsSinceEpoch,
+          });
+          final createdDate = annot.createdAt.millisecondsSinceEpoch > 0
+              ? _formatPdfDate(annot.createdAt)
+              : nowPdfDate;
+
+          updatedEntries[annotObjNum] = doc.bytes.length + builder.length;
+          writeAscii('''$annotObjNum 0 obj
+<<
+  /Type /Annot
+  /Subtype /Stamp
+  /NM (cesium_${annot.id})
+  /CesiumMeta ($metaEncoded)
+$authorLine  /CreationDate ($createdDate)
+  /M ($nowPdfDate)
+  /P $pageObjNum 0 R
+  /Rect [$rectStr]
+  /F 4
+  /CA $ca
+  /AP << /N $apObjNum 0 R >>
+>>
+endobj
+''');
+          finalRefs.add('$annotObjNum 0 R');
+          continue;
+        }
 
         final r = (annot.color.red / 255.0).toStringAsFixed(3);
         final g = (annot.color.green / 255.0).toStringAsFixed(3);

@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -10,9 +11,11 @@ import '../../../drawing_engine/domain/models/ink_point.dart';
 import '../../../drawing_engine/domain/stylus_input_filter.dart';
 import '../../../drawing_engine/domain/stroke_generator.dart';
 import '../../../palette/presentation/widgets/advanced_color_picker_sheet.dart';
+import '../../../stamps/data/stamp_image_cache.dart';
+import '../../../stamps/presentation/controllers/stamp_controller.dart';
 import 'selection_properties_sheet.dart';
 
-enum _LiveMode { none, ink, line, rect, lasso, dragSelection, resizeSelection, eraser }
+enum _LiveMode { none, ink, line, rect, lasso, dragSelection, resizeSelection, rotateSelection, eraser }
 
 enum _ResizeHandleType { corner, horizontal, vertical }
 
@@ -23,6 +26,9 @@ class _SelectedRectDrawable {
   final BlendMode blendMode;
   final bool isFilled;
   final double strokeWidth;
+  final bool isStamp;
+  final ui.Image? stampImage;
+  final double rotation;
 
   const _SelectedRectDrawable({
     required this.rect,
@@ -31,6 +37,9 @@ class _SelectedRectDrawable {
     required this.blendMode,
     required this.isFilled,
     required this.strokeWidth,
+    this.isStamp = false,
+    this.stampImage,
+    this.rotation = 0.0,
   });
 }
 
@@ -98,6 +107,8 @@ class _LiveDrawNotifier extends ChangeNotifier {
   Offset? resizeAnchor;
   double resizeScaleX = 1.0;
   double resizeScaleY = 1.0;
+  double liveRotationDelta = 0.0;
+  bool hasStampSelected = false;
   bool allowFreeResize = false;
   Rect? selectionBox;
   List<_SelectedRectDrawable> selectedRects = const [];
@@ -132,6 +143,7 @@ class _LiveDrawNotifier extends ChangeNotifier {
     resizeAnchor = null;
     resizeScaleX = 1.0;
     resizeScaleY = 1.0;
+    liveRotationDelta = 0.0;
     notifyListeners();
   }
 
@@ -172,6 +184,10 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
   Offset? _resizeAnchorScreen;
   Offset? _resizeInitialVec;
   _ResizeHandleType _resizeHandleType = _ResizeHandleType.corner;
+  double _rotateStartAngle = 0.0;
+  Offset? _rotateCenterScreen;
+  int _stampImageRevision = 0;
+  final Set<String> _loadingStampIds = {};
   int? _activePointerId;
   bool _erasedDuringGesture = false;
   bool _pushedEraseHistory = false;
@@ -279,6 +295,11 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
         blendMode: a.blendMode.flutterBlendMode,
         isFilled: a.isFilled,
         strokeWidth: a.strokeWidth * scale,
+        isStamp: a.type == AnnotationType.stamp,
+        stampImage: a.type == AnnotationType.stamp && a.stampId != null
+            ? StampImageCache.getCached(a.stampId!)
+            : null,
+        rotation: a.rotation,
       );
     }).toList(growable: false);
 
@@ -385,9 +406,11 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
       }
     }
 
+    final hasStampSel = selAnnots.any((a) => a.type == AnnotationType.stamp);
     _liveNotifier
       ..selectionBox = box
-      ..allowFreeResize = selAnnots.isNotEmpty && selStrokes.isEmpty
+      ..hasStampSelected = hasStampSel
+      ..allowFreeResize = selAnnots.isNotEmpty && selStrokes.isEmpty && !hasStampSel
       ..selectedRects = rectDrawables
       ..selectedStrokes = strokeDrawables;
   }
@@ -448,6 +471,21 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
           _liveNotifier.notify();
           return;
         }
+        if (_liveNotifier.hasStampSelected) {
+          final rotHandle = Offset(selBox.center.dx, selBox.top - 28.0);
+          if ((localPos - rotHandle).distance <= 18.0) {
+            _rotateCenterScreen = selBox.center;
+            _rotateStartAngle = math.atan2(
+              localPos.dy - selBox.center.dy,
+              localPos.dx - selBox.center.dx,
+            );
+            _liveNotifier
+              ..mode = _LiveMode.rotateSelection
+              ..liveRotationDelta = 0.0;
+            _liveNotifier.notify();
+            return;
+          }
+        }
         if (selBox.inflate(14.0).contains(localPos)) {
           // سحب وتحريك العناصر المحددة بزمن استجابة صفري
           _dragStartScreen = localPos;
@@ -475,6 +513,50 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
       pageSizeOnScreen: widget.pageSizeOnScreen,
       originalPdfPageSize: widget.originalPdfPageSize,
     );
+
+    if (state.isStampToolActive) {
+      final stampState = ref.read(stampLibraryProvider);
+      final selectedStamp = stampState.selectedStamp;
+      if (selectedStamp == null) return;
+
+      var centerScreen = localPos;
+      if (state.alignmentSnapEnabled) {
+        _collectSnapTargets(state);
+        centerScreen = _snapPointToGuides(localPos).point;
+      }
+
+      const defaultPdfWidth = 120.0;
+      final defaultPdfHeight = defaultPdfWidth / selectedStamp.aspectRatio;
+      final pdfCenter = CoordinateConverter.screenToPdfPoint(
+        screenPoint: centerScreen,
+        pageSizeOnScreen: widget.pageSizeOnScreen,
+        originalPdfPageSize: widget.originalPdfPageSize,
+      );
+      final pdfRect = Rect.fromCenter(
+        center: pdfCenter,
+        width: defaultPdfWidth,
+        height: defaultPdfHeight,
+      );
+
+      final newAnnotation = PdfAnnotation(
+        id: DateTime.now().microsecondsSinceEpoch.toString(),
+        pageNumber: widget.pageNumber,
+        type: AnnotationType.stamp,
+        pdfRect: pdfRect,
+        color: Colors.white,
+        opacity: selectedStamp.defaultOpacity,
+        blendMode: selectedStamp.defaultBlendMode,
+        isFilled: true,
+        stampId: selectedStamp.id,
+        rotation: 0.0,
+        createdAt: DateTime.now(),
+      );
+
+      _ensureStampImageLoaded(selectedStamp.id);
+      ref.read(annotationProvider.notifier).addAnnotation(newAnnotation);
+      widget.onAnnotationCommitted?.call();
+      return;
+    }
 
     if (state.isLineToolActive) {
       _activePointerId = event.pointer;
@@ -585,6 +667,25 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
         ..eraserRadius = state.eraserSize * 0.5;
       _liveNotifier.notify();
       _eraseAtScreenPos(localPos);
+      return;
+    }
+
+    if (_liveNotifier.mode == _LiveMode.rotateSelection &&
+        _rotateCenterScreen != null) {
+      final curAngle = math.atan2(
+        localPos.dy - _rotateCenterScreen!.dy,
+        localPos.dx - _rotateCenterScreen!.dx,
+      );
+      var delta = curAngle - _rotateStartAngle;
+      // التثبيت الخفيف للزوايا الرئيسية (0°، 90°، 180°، 270°) في حدود ±4°
+      const snapStep = math.pi / 2.0;
+      const snapTolerance = 4.0 * math.pi / 180.0;
+      final nearest = (delta / snapStep).round() * snapStep;
+      if ((delta - nearest).abs() <= snapTolerance) {
+        delta = nearest;
+      }
+      _liveNotifier.liveRotationDelta = delta;
+      _liveNotifier.notify();
       return;
     }
 
@@ -774,6 +875,18 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
     final state = ref.read(annotationProvider);
     if (!state.isDrawingActive) {
       _liveNotifier.resetTransient();
+      return;
+    }
+
+    if (_liveNotifier.mode == _LiveMode.rotateSelection) {
+      final delta = _liveNotifier.liveRotationDelta;
+      _rotateCenterScreen = null;
+      _liveNotifier.resetTransient();
+      if (delta.abs() >= 0.01) {
+        // محور Y معكوس في الـ PDF مقارنة بالشاشة، لذلك نعكس إشارة الزاوية
+        ref.read(annotationProvider.notifier).rotateSelection(delta);
+        widget.onAnnotationCommitted?.call();
+      }
       return;
     }
 
@@ -1242,6 +1355,24 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
     return (end: end, angleDeg: deg);
   }
 
+  void _ensureStampImageLoaded(String? stampId) {
+    if (stampId == null || stampId.isEmpty) return;
+    if (StampImageCache.getCached(stampId) != null) return;
+    if (_loadingStampIds.contains(stampId)) return;
+    final stamp = ref.read(stampLibraryProvider).findById(stampId);
+    if (stamp == null) return;
+    _loadingStampIds.add(stampId);
+    StampImageCache.loadImage(
+      stampId: stamp.id,
+      fileName: stamp.fileName,
+    ).then((img) {
+      _loadingStampIds.remove(stampId);
+      if (img != null && mounted) {
+        setState(() => _stampImageRevision++);
+      }
+    });
+  }
+
   void _onPointerCancel() {
     final wasErasing = _liveNotifier.mode == _LiveMode.eraser;
     _activePointerId = null;
@@ -1253,6 +1384,7 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
     _resizeAnchorScreen = null;
     _resizeInitialVec = null;
     _resizeHandleType = _ResizeHandleType.corner;
+    _rotateCenterScreen = null;
     _liveNotifier.resetTransient();
     if (wasErasing) {
       _finalizeEraseGesture();
@@ -1348,6 +1480,11 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
             .where((a) => !annotState.selectedAnnotationIds.contains(a.id))
             .toList()
         : pageAnnotations;
+    for (final a in pageAnnotations) {
+      if (a.type == AnnotationType.stamp) {
+        _ensureStampImageLoaded(a.stampId);
+      }
+    }
     final committedInkStrokes = hasPageSelection
         ? pageInkStrokes
             .where((s) => !annotState.selectedInkStrokeIds.contains(s.id))
@@ -1371,6 +1508,7 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
               cachedPaths: _cachedStrokePaths,
               pageSizeOnScreen: widget.pageSizeOnScreen,
               originalPdfPageSize: widget.originalPdfPageSize,
+              stampImageRevision: _stampImageRevision,
             ),
           ),
         ),
@@ -1606,6 +1744,7 @@ class _CommittedAnnotationsPainter extends CustomPainter {
   final Map<String, Path> cachedPaths;
   final Size pageSizeOnScreen;
   final Size originalPdfPageSize;
+  final int stampImageRevision;
 
   _CommittedAnnotationsPainter({
     required this.annotations,
@@ -1613,6 +1752,7 @@ class _CommittedAnnotationsPainter extends CustomPainter {
     required this.cachedPaths,
     required this.pageSizeOnScreen,
     required this.originalPdfPageSize,
+    this.stampImageRevision = 0,
   });
 
   @override
@@ -1628,6 +1768,31 @@ class _CommittedAnnotationsPainter extends CustomPainter {
         pageSizeOnScreen: pageSizeOnScreen,
         originalPdfPageSize: originalPdfPageSize,
       );
+
+      if (annot.type == AnnotationType.stamp) {
+        final img = annot.stampId != null
+            ? StampImageCache.getCached(annot.stampId!)
+            : null;
+        if (img != null) {
+          _drawStampImage(
+            canvas,
+            img,
+            screenRect,
+            opacity: annot.opacity,
+            blendMode: annot.blendMode.flutterBlendMode,
+            rotation: annot.rotation,
+          );
+        } else {
+          canvas.drawRect(
+            screenRect,
+            Paint()
+              ..color = const Color(0xFF40C4FF).withOpacity(0.2)
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 1.2,
+          );
+        }
+        continue;
+      }
 
       final paint = Paint()
         ..color = annot.color.withOpacity(annot.opacity)
@@ -1746,6 +1911,7 @@ class _CommittedAnnotationsPainter extends CustomPainter {
   bool shouldRepaint(covariant _CommittedAnnotationsPainter oldDelegate) {
     if (oldDelegate.pageSizeOnScreen != pageSizeOnScreen ||
         oldDelegate.originalPdfPageSize != originalPdfPageSize ||
+        oldDelegate.stampImageRevision != stampImageRevision ||
         oldDelegate.annotations.length != annotations.length ||
         oldDelegate.inkStrokes.length != inkStrokes.length) {
       return true;
@@ -1791,6 +1957,18 @@ class _LiveDrawingPainter extends CustomPainter {
       }
 
       for (final r in notifier.selectedRects) {
+        if (r.isStamp && r.stampImage != null) {
+          final isRotating = notifier.mode == _LiveMode.rotateSelection;
+          _drawStampImage(
+            canvas,
+            r.stampImage!,
+            r.rect,
+            opacity: r.opacity,
+            blendMode: r.blendMode,
+            rotation: r.rotation + (isRotating ? notifier.liveRotationDelta : 0.0),
+          );
+          continue;
+        }
         final p = Paint()
           ..color = r.color.withOpacity(r.opacity)
           ..style = r.isFilled ? PaintingStyle.fill : PaintingStyle.stroke
@@ -1891,6 +2069,37 @@ class _LiveDrawingPainter extends CustomPainter {
       ]) {
         canvas.drawCircle(corner, 5.5, handleFill);
         canvas.drawCircle(corner, 5.5, handleBorder);
+      }
+
+      if (notifier.hasStampSelected) {
+        final stemTop = Offset(displayBox.center.dx, displayBox.top - 28.0);
+        canvas.drawLine(
+          Offset(displayBox.center.dx, displayBox.top),
+          stemTop,
+          Paint()
+            ..color = const Color(0xFF2979FF)
+            ..strokeWidth = 1.6,
+        );
+        canvas.drawCircle(stemTop, 8.0, handleFill);
+        canvas.drawCircle(stemTop, 8.0, handleBorder);
+        final iconPainter = TextPainter(
+          text: const TextSpan(
+            text: '↻',
+            style: TextStyle(
+              color: Color(0xFF2979FF),
+              fontSize: 11,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          textDirection: TextDirection.ltr,
+        )..layout();
+        iconPainter.paint(
+          canvas,
+          Offset(
+            stemTop.dx - iconPainter.width * 0.5,
+            stemTop.dy - iconPainter.height * 0.5,
+          ),
+        );
       }
 
       if (notifier.allowFreeResize) {
@@ -2216,6 +2425,41 @@ class _LiveDrawingPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _LiveDrawingPainter oldDelegate) =>
       oldDelegate.selectionSignature != selectionSignature;
+}
+
+/// رسم صورة ختم PNG داخل المستطيل مع تطبيق الشفافية ووضع المزج والدوران حول المركز
+void _drawStampImage(
+  Canvas canvas,
+  ui.Image image,
+  Rect rect, {
+  required double opacity,
+  required BlendMode blendMode,
+  double rotation = 0.0,
+}) {
+  final src = Rect.fromLTWH(
+    0,
+    0,
+    image.width.toDouble(),
+    image.height.toDouble(),
+  );
+  final paint = Paint()
+    ..color = Colors.white.withOpacity(opacity.clamp(0.0, 1.0))
+    ..blendMode = blendMode
+    ..filterQuality = FilterQuality.medium
+    ..isAntiAlias = true;
+
+  if (rotation.abs() < 1e-4) {
+    canvas.drawImageRect(image, src, rect, paint);
+    return;
+  }
+
+  final center = rect.center;
+  canvas.save();
+  canvas.translate(center.dx, center.dy);
+  canvas.rotate(rotation);
+  canvas.translate(-center.dx, -center.dy);
+  canvas.drawImageRect(image, src, rect, paint);
+  canvas.restore();
 }
 
 /// رسم رأس سهم مصمت بشكل رأس الحربة (Spearhead / Barbed Arrowhead)

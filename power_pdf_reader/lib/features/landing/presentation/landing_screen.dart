@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
+import '../../stamps/presentation/stamp_manager_screen.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:path/path.dart' as p;
@@ -327,6 +328,8 @@ class _LandingScreenState extends State<LandingScreen> {
             onSelected: (value) {
               if (value == 'author') {
                 _editAnnotationAuthor();
+              } else if (value == 'stamps') {
+                StampManagerScreen.open(context);
               } else if (value == 'export') {
                 _exportBackup();
               } else if (value == 'import') {
@@ -341,6 +344,16 @@ class _LandingScreenState extends State<LandingScreen> {
                     Icon(Icons.person_outline_rounded, size: 20),
                     SizedBox(width: 10),
                     Text('اسم المؤلف (Author)'),
+                  ],
+                ),
+              ),
+              PopupMenuItem(
+                value: 'stamps',
+                child: Row(
+                  children: [
+                    Icon(Icons.approval_outlined, size: 20),
+                    SizedBox(width: 10),
+                    Text('مدير الأختام (Stamps)'),
                   ],
                 ),
               ),
