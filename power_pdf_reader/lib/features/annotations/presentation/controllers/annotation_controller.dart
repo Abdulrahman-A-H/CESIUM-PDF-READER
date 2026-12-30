@@ -668,10 +668,14 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       ...embedded.inkStrokes.map((s) => s.id),
     };
     final undecodableIds = embedded.allIds.difference(decodedEmbeddedIds);
-    final viewerFilePath = decodedEmbeddedIds.isNotEmpty
+    // عدم نزع تعليقات البرامج الأخرى (ext_p...) من نسخة العرض حتى يعرضها PDFium
+    // مطابقةً تماماً للأصل (Blend Mode / Opacity / Stroke) ما لم يعدّلها المستخدم
+    final cesiumEditableIds =
+        decodedEmbeddedIds.where((id) => !id.startsWith('ext_p')).toSet();
+    final viewerFilePath = cesiumEditableIds.isNotEmpty
         ? await PdfIncrementalSaver.createViewerCopyWithoutCesiumIds(
             sourcePath: filePath,
-            excludeIds: decodedEmbeddedIds,
+            excludeIds: cesiumEditableIds,
           )
         : null;
 
@@ -954,7 +958,25 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       return pdfResult;
     }
 
+    final hasDeletedForeign = deletedSnapshot.any((id) => id.startsWith('ext_p'));
+    final shouldReloadViewer =
+        deletedSnapshot.isNotEmpty && (state.viewerFilePath == null || hasDeletedForeign);
+    final nextViewerPath = hasDeletedForeign
+        ? await PdfIncrementalSaver.createViewerCopyWithoutCesiumIds(
+            sourcePath: path,
+            excludeIds: updatedEmbedded
+                .difference(state.undecodableEmbeddedIds)
+                .where((id) => !id.startsWith('ext_p'))
+                .toSet(),
+          )
+        : state.viewerFilePath;
+    if (hasDeletedForeign && nextViewerPath != state.viewerFilePath) {
+      _deleteTempViewerFile(state.viewerFilePath);
+    }
+
     state = state.copyWith(
+      viewerFilePath: nextViewerPath,
+      clearViewerFilePath: nextViewerPath == null,
       isSaving: false,
       isDirty: stillDirty,
       pdfSyncStatus: stillDirty ? PdfSyncStatus.draftOnly : PdfSyncStatus.savedToPdf,
@@ -962,15 +984,13 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       lastSavedAt: DateTime.now(),
       embeddedInPdfIds: updatedEmbedded,
       pendingDeletedIds: newPendingDeletes,
-      pdfReloadTrigger:
-          state.viewerFilePath == null && deletedSnapshot.isNotEmpty
-              ? state.pdfReloadTrigger + 1
-              : state.pdfReloadTrigger,
+      pdfReloadTrigger: shouldReloadViewer
+          ? state.pdfReloadTrigger + 1
+          : state.pdfReloadTrigger,
     );
 
-    if (state.viewerFilePath == null &&
+    if (shouldReloadViewer &&
         !isReadOnlySnapshot &&
-        deletedSnapshot.isNotEmpty &&
         newPendingDeletes.any((id) => !deletedSnapshot.contains(id))) {
       unawaited(flushAutoSave(syncToPdf: true));
     }
@@ -1507,8 +1527,10 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
 
   /// مزامنة فورية بعد انتهاء إيماءة المسح إذا حُذفت أو عُدّلت ضربات مضمّنة في الـ PDF
   void syncPendingDeletesIfNeeded() {
-    if (state.viewerFilePath != null) return;
     if (state.isReadOnly || state.pendingDeletedIds.isEmpty) return;
+    final hasForeignDelete =
+        state.pendingDeletedIds.any((id) => id.startsWith('ext_p'));
+    if (state.viewerFilePath != null && !hasForeignDelete) return;
     unawaited(flushAutoSave(syncToPdf: true));
   }
 
@@ -1541,7 +1563,9 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     Set<String> prevPendingDeleted,
     Set<String> newPendingDeleted,
   ) {
-    if (state.viewerFilePath != null) {
+    final hasNewForeignDeletion = newPendingDeleted
+        .any((id) => !prevPendingDeleted.contains(id) && id.startsWith('ext_p'));
+    if (state.viewerFilePath != null && !hasNewForeignDeletion) {
       _scheduleAutoSave();
       return;
     }

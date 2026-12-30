@@ -1592,20 +1592,24 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
       _cachedPageSize = widget.pageSizeOnScreen;
     }
 
-    // في وضع نسخة العرض النظيفة تُرسم كل تعليقات Cesium فوق الـ Canvas مباشرةً (0ms)
+    // في وضع نسخة العرض النظيفة تُرسم تعليقات Cesium فوق الـ Canvas مباشرةً (0ms)،
+    // بينما تبقى تعليقات البرامج الأخرى غير المعدّلة (ext_p...) معروضةً بواسطة PDFium
+    // مطابقةً تماماً للأصل ما لم يقم المستخدم بتعديلها
     final hiddenInViewerIds = annotState.viewerFilePath != null
         ? annotState.undecodableEmbeddedIds
         : annotState.embeddedInPdfIds;
 
+    bool isVisibleInOverlay(String id) =>
+        !hiddenInViewerIds.contains(id) &&
+        !(id.startsWith('ext_p') && annotState.embeddedInPdfIds.contains(id));
+
     final pageAnnotations = annotState.annotations
         .where((a) =>
-            a.pageNumber == widget.pageNumber &&
-            !hiddenInViewerIds.contains(a.id))
+            a.pageNumber == widget.pageNumber && isVisibleInOverlay(a.id))
         .toList();
     final pageInkStrokes = annotState.inkStrokes
         .where((s) =>
-            s.pageNumber == widget.pageNumber &&
-            !hiddenInViewerIds.contains(s.id))
+            s.pageNumber == widget.pageNumber && isVisibleInOverlay(s.id))
         .toList();
 
     final hasPageSelection = annotState.isLassoActive &&

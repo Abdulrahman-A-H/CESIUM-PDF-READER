@@ -526,11 +526,13 @@ class PdfIncrementalSaver {
               final color = icColor ??
                   _readPdfColor(annotBody, 'C') ??
                   const Color(0xFFFFFF00);
-              final opacity = (_readPdfDouble(annotBody, 'CA') ?? (isForeign ? 1.0 : 0.5))
-                  .clamp(0.0, 1.0)
-                  .toDouble();
+              final apExtGState = _readAppearanceExtGState(doc, annotBody);
+              final bmName = apExtGState.blendMode;
+              final rawCa = _readPdfDouble(annotBody, 'CA') ??
+                  (isFilled ? apExtGState.fillOpacity : apExtGState.strokeOpacity) ??
+                  (isForeign ? 1.0 : 0.5);
+              final opacity = rawCa.clamp(0.0, 1.0).toDouble();
               final strokeWidth = _readBorderWidth(annotBody) ?? 2.0;
-              final bmName = _readAppearanceBlendModeName(doc, annotBody);
               final blendMode = _annotationBlendModeFromPdfName(bmName);
 
               if (isForeign) allIds.add(id);
@@ -553,9 +555,14 @@ class PdfIncrementalSaver {
               final nonEmptyGroups = rawGroups.where((g) => g.isNotEmpty).toList();
               if (nonEmptyGroups.isEmpty) continue;
               final color = _readPdfColor(annotBody, 'C') ?? const Color(0xFF000000);
-              final opacity = (_readPdfDouble(annotBody, 'CA') ?? 1.0).clamp(0.0, 1.0).toDouble();
+              final apExtGState = _readAppearanceExtGState(doc, annotBody);
+              final bmName = apExtGState.blendMode;
+              final opacity = (_readPdfDouble(annotBody, 'CA') ??
+                      apExtGState.strokeOpacity ??
+                      1.0)
+                  .clamp(0.0, 1.0)
+                  .toDouble();
               final strokeWidth = _readBorderWidth(annotBody) ?? 2.0;
-              final bmName = _readAppearanceBlendModeName(doc, annotBody);
               final isMultiply = bmName == 'Multiply';
               final brushType = isMultiply ? BrushType.chiselHighlighter : BrushType.ballpoint;
               final blendMode = isMultiply ? BlendMode.multiply : BlendMode.srcOver;
@@ -2552,30 +2559,67 @@ $xrefStart
     return _readPdfDouble(bsSpan.value, 'W');
   }
 
-  static String? _readAppearanceBlendModeName(_ParsedPdfDocument doc, String annotBody) {
+  static ({String? blendMode, double? strokeOpacity, double? fillOpacity})
+      _readAppearanceExtGState(_ParsedPdfDocument doc, String annotBody) {
     final apSpan = _extractTopLevelKeySpan(annotBody, 'AP');
-    if (apSpan == null) return null;
+    if (apSpan == null) {
+      return (blendMode: null, strokeOpacity: null, fillOpacity: null);
+    }
     final nSpan = _extractTopLevelKeySpan(apSpan.value, 'N');
-    if (nSpan == null) return null;
-
-    final nVal = nSpan.value.trim();
-    String? formDict;
-    final refMatch = RegExp(r'^(\d+)\s+\d+\s+R$').firstMatch(nVal);
-    if (refMatch != null) {
-      final apBody = _readObjectBody(doc, int.parse(refMatch.group(1)!));
-      if (apBody != null) {
-        final dictStart = apBody.indexOf('<<');
-        if (dictStart != -1) {
-          formDict = _extractBalancedDict(apBody, dictStart)?.content ?? apBody;
-        }
-      }
-    } else if (nVal.startsWith('<<')) {
-      formDict = nVal;
+    if (nSpan == null) {
+      return (blendMode: null, strokeOpacity: null, fillOpacity: null);
     }
 
-    if (formDict == null) return null;
-    final bmMatch = RegExp(r'/BM\s*/([A-Za-z]+)').firstMatch(formDict);
-    return bmMatch?.group(1);
+    String? resolveDict(String raw) {
+      final trimmed = raw.trim();
+      final refMatch = RegExp(r'^(\d+)\s+\d+\s+R$').firstMatch(trimmed);
+      if (refMatch != null) {
+        final body = _readObjectBody(doc, int.parse(refMatch.group(1)!));
+        if (body == null) return null;
+        final dictStart = body.indexOf('<<');
+        return dictStart != -1
+            ? (_extractBalancedDict(body, dictStart)?.content ?? body)
+            : body;
+      }
+      return trimmed.startsWith('<<') ? trimmed : null;
+    }
+
+    final formDict = resolveDict(nSpan.value);
+    if (formDict == null) {
+      return (blendMode: null, strokeOpacity: null, fillOpacity: null);
+    }
+
+    final searchDicts = <String>[formDict];
+    final resSpan = _extractTopLevelKeySpan(formDict, 'Resources');
+    if (resSpan != null) {
+      final resDict = resolveDict(resSpan.value);
+      if (resDict != null) {
+        searchDicts.add(resDict);
+        final gsSpan = _extractTopLevelKeySpan(resDict, 'ExtGState');
+        if (gsSpan != null) {
+          final gsDict = resolveDict(gsSpan.value);
+          if (gsDict != null) {
+            searchDicts.add(gsDict);
+            for (final m in RegExp(r'(\d+)\s+\d+\s+R').allMatches(gsDict)) {
+              final target = resolveDict(m.group(0)!);
+              if (target != null) searchDicts.add(target);
+            }
+          }
+        }
+      }
+    }
+
+    String? bm;
+    double? caStroke;
+    double? caFill;
+    for (final d in searchDicts) {
+      bm ??= RegExp(r'/BM\s*/([A-Za-z]+)').firstMatch(d)?.group(1);
+      caStroke ??= _readPdfDouble(d, 'CA');
+      caFill ??= _readPdfDouble(d, 'ca');
+      if (bm != null && caStroke != null && caFill != null) break;
+    }
+
+    return (blendMode: bm, strokeOpacity: caStroke, fillOpacity: caFill);
   }
 
   static AnnotationBlendMode _annotationBlendModeFromPdfName(String? bmName) {
