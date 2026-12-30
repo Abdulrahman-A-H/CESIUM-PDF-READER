@@ -15,8 +15,41 @@ class BackupService {
       'quick_access_highlighter_colors_v1';
   static const String _keyRecentColors = 'cesium_recent_colors_v1';
   static const String keyAnnotationAuthor = 'annotation_author_v1';
+  static const String _keyDarkModePreset = 'cesium_dark_mode_preset_v1';
 
-  static const int _backupVersion = 1;
+  static const String _toolPrefix = 'cesium_tool_settings_v1_';
+  static const List<String> _toolStringKeys = [
+    'active_tool',
+    'last_stylus_tool',
+    'pen_line_style',
+    'line_snap_mode',
+    'line_style',
+    'blend_mode',
+    'eraser_mode',
+  ];
+  static const List<String> _toolIntKeys = [
+    'pen_color',
+    'line_color',
+    'highlighter_color',
+  ];
+  static const List<String> _toolDoubleKeys = [
+    'pen_thickness',
+    'pen_dash_length',
+    'pen_dash_gap',
+    'line_thickness',
+    'line_dash_length',
+    'line_dash_gap',
+    'highlighter_opacity',
+    'stroke_size_multiplier',
+    'eraser_size',
+  ];
+  static const List<String> _toolBoolKeys = [
+    'line_arrow_start',
+    'line_arrow_end',
+    'draw_with_finger',
+  ];
+
+  static const int _backupVersion = 2;
   static const String _appIdentifier = 'CAESIUM PDF Reader';
 
   /// تجميع جميع البيانات المهمة في خريطة JSON منظمة
@@ -27,7 +60,26 @@ class BackupService {
     final highlighterColors = prefs.getStringList(_keyQuickHighlighterColors);
     final recentColors = prefs.getStringList(_keyRecentColors);
     final annotationAuthor = prefs.getString(keyAnnotationAuthor);
+    final darkModePreset = prefs.getString(_keyDarkModePreset);
     final rawRecentFiles = prefs.getStringList(_keyRecentFiles) ?? const [];
+
+    final toolSettings = <String, dynamic>{};
+    for (final k in _toolStringKeys) {
+      final v = prefs.getString('$_toolPrefix$k');
+      if (v != null) toolSettings[k] = v;
+    }
+    for (final k in _toolIntKeys) {
+      final v = prefs.getInt('$_toolPrefix$k');
+      if (v != null) toolSettings[k] = v;
+    }
+    for (final k in _toolDoubleKeys) {
+      final v = prefs.getDouble('$_toolPrefix$k');
+      if (v != null) toolSettings[k] = v;
+    }
+    for (final k in _toolBoolKeys) {
+      final v = prefs.getBool('$_toolPrefix$k');
+      if (v != null) toolSettings[k] = v;
+    }
 
     final recentFiles = <Map<String, dynamic>>[];
     for (final raw in rawRecentFiles) {
@@ -55,6 +107,9 @@ class BackupService {
       if (recentColors != null) 'recentColors': recentColors,
       if (annotationAuthor != null && annotationAuthor.isNotEmpty)
         'annotationAuthor': annotationAuthor,
+      if (darkModePreset != null && darkModePreset.isNotEmpty)
+        'darkModePreset': darkModePreset,
+      if (toolSettings.isNotEmpty) 'toolSettings': toolSettings,
       'recentFiles': recentFiles,
     };
   }
@@ -138,6 +193,48 @@ class BackupService {
       if (rawAuthor is String && rawAuthor.trim().isNotEmpty) {
         await prefs.setString(keyAnnotationAuthor, rawAuthor.trim());
         restoredSections++;
+      }
+
+      final rawDarkMode = decoded['darkModePreset'];
+      if (rawDarkMode is String && rawDarkMode.trim().isNotEmpty) {
+        await prefs.setString(_keyDarkModePreset, rawDarkMode.trim());
+        restoredSections++;
+      }
+
+      final rawToolSettings = decoded['toolSettings'];
+      if (rawToolSettings is Map<String, dynamic>) {
+        int restoredToolKeys = 0;
+        for (final k in _toolStringKeys) {
+          final v = rawToolSettings[k];
+          if (v is String) {
+            await prefs.setString('$_toolPrefix$k', v);
+            restoredToolKeys++;
+          }
+        }
+        for (final k in _toolIntKeys) {
+          final v = rawToolSettings[k];
+          if (v is int) {
+            await prefs.setInt('$_toolPrefix$k', v);
+            restoredToolKeys++;
+          }
+        }
+        for (final k in _toolDoubleKeys) {
+          final v = rawToolSettings[k];
+          if (v is num) {
+            await prefs.setDouble('$_toolPrefix$k', v.toDouble());
+            restoredToolKeys++;
+          }
+        }
+        for (final k in _toolBoolKeys) {
+          final v = rawToolSettings[k];
+          if (v is bool) {
+            await prefs.setBool('$_toolPrefix$k', v);
+            restoredToolKeys++;
+          }
+        }
+        if (restoredToolKeys > 0) {
+          restoredSections++;
+        }
       }
 
       final rawRecentFiles = decoded['recentFiles'];
