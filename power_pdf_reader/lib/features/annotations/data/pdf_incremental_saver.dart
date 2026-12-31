@@ -782,7 +782,6 @@ class PdfIncrementalSaver {
     required String sourcePath,
     required Set<String> excludeIds,
   }) {
-    if (excludeIds.isEmpty) return Future.value(null);
     final excludeCopy = Set<String>.from(excludeIds);
     return Isolate.run(
       () => _createViewerCopyWithoutCesiumIdsSync(
@@ -813,6 +812,7 @@ class PdfIncrementalSaver {
         annotations: const [],
         inkStrokes: const [],
         deletedIds: excludeIds,
+        repairForeignSquares: true,
       );
       if (updateBytes == null || updateBytes.isEmpty) return null;
 
@@ -1503,6 +1503,267 @@ class PdfIncrementalSaver {
     return result;
   }
 
+  /// فحص وجود Appearance Stream صالح (/AP /N) حتى يتخطى PDFium المستطيلات الناقصة فقط
+  static bool _hasValidNormalAppearance(
+    _ParsedPdfDocument doc,
+    String annotBody,
+  ) {
+    final apSpan = _extractTopLevelKeySpan(annotBody, 'AP');
+    if (apSpan == null) return false;
+
+    String? resolveRaw(String raw) {
+      final trimmed = raw.trim();
+      final refMatch = RegExp(r'^(\d+)\s+\d+\s+R$').firstMatch(trimmed);
+      if (refMatch != null) {
+        return _readObjectBody(doc, int.parse(refMatch.group(1)!));
+      }
+      return trimmed;
+    }
+
+    final apDict = resolveRaw(apSpan.value);
+    if (apDict == null || !apDict.contains('<<')) return false;
+
+    final nSpan = _extractTopLevelKeySpan(apDict, 'N');
+    if (nSpan == null) return false;
+
+    final nBody = resolveRaw(nSpan.value);
+    if (nBody == null || nBody.isEmpty) return false;
+
+    if (RegExp(r'\bstream\b').hasMatch(nBody)) {
+      if (RegExp(r'/Length\s+0\b(?!\s+\d+\s+R)').hasMatch(nBody)) {
+        return false;
+      }
+      final dictStart = nBody.indexOf('<<');
+      if (dictStart != -1) {
+        final dict = _extractBalancedDict(nBody, dictStart)?.content;
+        if (dict != null) {
+          final bboxSpan = _extractTopLevelKeySpan(dict, 'BBox');
+          if (bboxSpan != null) {
+            final nums = _pdfNumRegex
+                .allMatches(bboxSpan.value)
+                .map((m) => double.tryParse(m.group(0)!))
+                .whereType<double>()
+                .toList();
+            if (nums.length >= 4 &&
+                ((nums[2] - nums[0]).abs() < 0.01 ||
+                    (nums[3] - nums[1]).abs() < 0.01)) {
+              return false;
+            }
+          }
+        }
+      }
+      return true;
+    }
+
+    // قاموس حالات فرعي مثل /N << /On 12 0 R /Off 13 0 R >>
+    if (nBody.contains('<<')) {
+      return RegExp(r'\d+\s+\d+\s+R').hasMatch(nBody);
+    }
+    return false;
+  }
+
+  /// توليد /AP /N مطابق لخصائص /Square الأصلية (الإطار، التعبئة، التقطيع، الشفافية، والمزج)
+  /// داخل نسخة العرض المؤقتة فقط بدون تعديل ملف الـ PDF الأصلي على القرص
+  static bool _writeRepairedSquareAppearance({
+    required _ParsedPdfDocument doc,
+    required int annotObjNum,
+    required String annotBody,
+    required BytesBuilder builder,
+    required Map<int, int> updatedEntries,
+    required int Function() allocObjNum,
+  }) {
+    final rect = _readPdfRect(doc, annotBody);
+    if (rect == null) return false;
+
+    final llx = math.min(rect.left, rect.right);
+    final lly = math.min(rect.top, rect.bottom);
+    final urx = math.max(rect.left, rect.right);
+    final ury = math.max(rect.top, rect.bottom);
+    final w = urx - llx;
+    final h = ury - lly;
+    if (w < 0.5 || h < 0.5) return false;
+
+    double rdL = 0, rdB = 0, rdR = 0, rdT = 0;
+    final rdSpan = _extractTopLevelKeySpan(annotBody, 'RD');
+    if (rdSpan != null) {
+      final rdNums = _pdfNumRegex
+          .allMatches(rdSpan.value)
+          .map((m) => double.tryParse(m.group(0)!))
+          .whereType<double>()
+          .toList();
+      if (rdNums.length >= 4) {
+        rdL = math.max(0.0, rdNums[0]);
+        rdB = math.max(0.0, rdNums[1]);
+        rdR = math.max(0.0, rdNums[2]);
+        rdT = math.max(0.0, rdNums[3]);
+      }
+    }
+
+    // قراءة السُمك ونمط التقطيع من /BS أو من /Border الاحتياطي
+    double borderW = 1.0;
+    List<double> dashArray = const [];
+    final bsSpan = _extractTopLevelKeySpan(annotBody, 'BS');
+    if (bsSpan != null) {
+      borderW = _readPdfDouble(bsSpan.value, 'W') ?? 1.0;
+      final dSpan = _extractTopLevelKeySpan(bsSpan.value, 'D');
+      if (dSpan != null) {
+        dashArray = _pdfNumRegex
+            .allMatches(dSpan.value)
+            .map((m) => double.tryParse(m.group(0)!))
+            .whereType<double>()
+            .where((v) => v >= 0)
+            .toList();
+      } else if (RegExp(r'/S\s*/D\b').hasMatch(bsSpan.value)) {
+        dashArray = const [3.0];
+      }
+    } else {
+      final borderSpan = _extractTopLevelKeySpan(annotBody, 'Border');
+      if (borderSpan != null) {
+        final bNums = _pdfNumRegex
+            .allMatches(borderSpan.value)
+            .map((m) => double.tryParse(m.group(0)!))
+            .whereType<double>()
+            .toList();
+        if (bNums.length >= 3) {
+          borderW = math.max(0.0, bNums[2]);
+        }
+        final innerDash = RegExp(r'\[([^\[\]]+)\]').firstMatch(
+          borderSpan.value.length > 1 ? borderSpan.value.substring(1) : '',
+        );
+        if (innerDash != null) {
+          dashArray = _pdfNumRegex
+              .allMatches(innerDash.group(1)!)
+              .map((m) => double.tryParse(m.group(0)!))
+              .whereType<double>()
+              .where((v) => v >= 0)
+              .toList();
+        }
+      }
+    }
+
+    List<double> readColorComps(String key) {
+      final span = _extractTopLevelKeySpan(annotBody, key);
+      if (span == null) return const [];
+      final nums = _pdfNumRegex
+          .allMatches(span.value)
+          .map((m) => double.tryParse(m.group(0)!))
+          .whereType<double>()
+          .toList();
+      if (nums.length == 1 || nums.length == 3 || nums.length == 4) {
+        return nums;
+      }
+      return const [];
+    }
+
+    String formatColorOp(List<double> comps, {required bool isStroke}) {
+      String fmt(double v) => v.clamp(0.0, 1.0).toStringAsFixed(3);
+      if (comps.length == 1) {
+        return '${fmt(comps[0])} ${isStroke ? 'G' : 'g'}';
+      }
+      if (comps.length == 3) {
+        return '${fmt(comps[0])} ${fmt(comps[1])} ${fmt(comps[2])} ${isStroke ? 'RG' : 'rg'}';
+      }
+      return '${fmt(comps[0])} ${fmt(comps[1])} ${fmt(comps[2])} ${fmt(comps[3])} ${isStroke ? 'K' : 'k'}';
+    }
+
+    final strokeComps = readColorComps('C');
+    final fillComps = readColorComps('IC');
+    if (strokeComps.isEmpty && fillComps.isEmpty) return false;
+
+    final hasStroke = strokeComps.isNotEmpty && borderW > 0.0;
+    final hasFill = fillComps.isNotEmpty;
+    if (!hasStroke && !hasFill) return false;
+
+    final gsInfo = _readAppearanceExtGState(doc, annotBody);
+    final rawStrokeCa = _readPdfDouble(annotBody, 'CA') ??
+        gsInfo.strokeOpacity ??
+        1.0;
+    final rawFillCa = _readPdfDouble(annotBody, 'ca') ??
+        gsInfo.fillOpacity ??
+        rawStrokeCa;
+    final caStroke = rawStrokeCa.clamp(0.0, 1.0).toStringAsFixed(3);
+    final caFill = rawFillCa.clamp(0.0, 1.0).toStringAsFixed(3);
+    final bm = (gsInfo.blendMode != null && gsInfo.blendMode!.isNotEmpty)
+        ? '/${gsInfo.blendMode}'
+        : '/Normal';
+
+    final halfW = hasStroke ? borderW * 0.5 : 0.0;
+    final rx = rdL + halfW;
+    final ry = rdB + halfW;
+    final rw = math.max(0.1, w - rdL - rdR - (hasStroke ? borderW : 0.0));
+    final rh = math.max(0.1, h - rdB - rdT - (hasStroke ? borderW : 0.0));
+
+    final sb = StringBuffer('q\n/GS1 gs\n');
+    if (hasFill) {
+      sb.writeln(formatColorOp(fillComps, isStroke: false));
+    }
+    if (hasStroke) {
+      sb.writeln(formatColorOp(strokeComps, isStroke: true));
+      sb.writeln('${borderW.toStringAsFixed(2)} w');
+      if (dashArray.isNotEmpty) {
+        final dStr = dashArray.map((v) => v.toStringAsFixed(2)).join(' ');
+        sb.writeln('[$dStr] 0 d');
+      }
+    }
+    sb.writeln(
+      '${rx.toStringAsFixed(2)} ${ry.toStringAsFixed(2)} ${rw.toStringAsFixed(2)} ${rh.toStringAsFixed(2)} re',
+    );
+    if (hasFill && hasStroke) {
+      sb.writeln('B');
+    } else if (hasFill) {
+      sb.writeln('f');
+    } else {
+      sb.writeln('S');
+    }
+    sb.write('Q\n');
+    final apContent = sb.toString();
+
+    final apObjNum = allocObjNum();
+    void writeAscii(String s) => builder.add(latin1.encode(s));
+
+    updatedEntries[apObjNum] = doc.bytes.length + builder.length;
+    writeAscii('''$apObjNum 0 obj
+<<
+  /Type /XObject
+  /Subtype /Form
+  /FormType 1
+  /BBox [0 0 ${w.toStringAsFixed(2)} ${h.toStringAsFixed(2)}]
+  /Matrix [1 0 0 1 0 0]
+  /Resources <<
+    /ExtGState <<
+      /GS1 <<
+        /Type /ExtGState
+        /BM $bm
+        /CA $caStroke
+        /ca $caFill
+      >>
+    >>
+  >>
+  /Length ${apContent.length}
+>>
+stream
+${apContent}endstream
+endobj
+''');
+
+    final apEntry = '/AP << /N $apObjNum 0 R >>';
+    final apSpan = _extractTopLevelKeySpan(annotBody, 'AP');
+    final String updatedAnnotBody;
+    if (apSpan != null) {
+      updatedAnnotBody =
+          '${annotBody.substring(0, apSpan.keyStart)}$apEntry${annotBody.substring(apSpan.valueEnd)}';
+    } else {
+      final insertPos = annotBody.lastIndexOf('>>');
+      if (insertPos == -1) return false;
+      updatedAnnotBody =
+          '${annotBody.substring(0, insertPos)}  $apEntry\n${annotBody.substring(insertPos)}';
+    }
+
+    updatedEntries[annotObjNum] = doc.bytes.length + builder.length;
+    writeAscii('$annotObjNum 0 obj\n$updatedAnnotBody\nendobj\n');
+    return true;
+  }
+
   static List<({int objNum, int gen})> _readPageAnnotRefs(
     _ParsedPdfDocument doc,
     String pageBody,
@@ -1580,6 +1841,7 @@ class PdfIncrementalSaver {
     required Set<String> deletedIds,
     Map<String, PdfStampImageData> stampImages = const {},
     String author = '',
+    bool repairForeignSquares = false,
   }) {
     final nowPdfDate = _formatPdfDate(DateTime.now());
     final authorLine = author.trim().isNotEmpty
@@ -1652,6 +1914,23 @@ class PdfIncrementalSaver {
             // تعليق من برنامج PDF آخر تم حذفه أو تعديله داخل CAESIUM: يُزال القديم وتُكتب النسخة المحدثة إن وجدت
             pageModified = true;
           } else {
+            if (repairForeignSquares &&
+                ref.gen == 0 &&
+                annotBody != null &&
+                RegExp(r'/Subtype\s*/Square\b').hasMatch(annotBody) &&
+                !_hasValidNormalAppearance(doc, annotBody)) {
+              final repaired = _writeRepairedSquareAppearance(
+                doc: doc,
+                annotObjNum: ref.objNum,
+                annotBody: annotBody,
+                builder: builder,
+                updatedEntries: updatedEntries,
+                allocObjNum: () => nextObjNum++,
+              );
+              if (repaired) {
+                anyPageModified = true;
+              }
+            }
             finalRefs.add('${ref.objNum} ${ref.gen} R');
           }
         }

@@ -668,12 +668,12 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
       ...embedded.inkStrokes.map((s) => s.id),
     };
     final undecodableIds = embedded.allIds.difference(decodedEmbeddedIds);
-    final viewerFilePath = decodedEmbeddedIds.isNotEmpty
-        ? await PdfIncrementalSaver.createViewerCopyWithoutCesiumIds(
-            sourcePath: filePath,
-            excludeIds: decodedEmbeddedIds,
-          )
-        : null;
+    // تُنشأ نسخة العرض المؤقتة فقط عند وجود تعليقات Cesium أو مستطيلات أجنبية بدون /AP /N
+    final viewerFilePath =
+        await PdfIncrementalSaver.createViewerCopyWithoutCesiumIds(
+      sourcePath: filePath,
+      excludeIds: decodedEmbeddedIds,
+    );
 
     if (!mounted || state.currentFilePath != filePath) {
       _deleteTempViewerFile(viewerFilePath);
