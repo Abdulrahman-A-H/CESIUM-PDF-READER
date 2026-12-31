@@ -341,26 +341,40 @@ class StampLibraryNotifier extends StateNotifier<StampLibraryState> {
   /// استيراد حزمة `.cstamps` بطريقة الدمج الذكي (Merge) مع تخطي المكرر
   Future<({bool success, bool cancelled, int addedStamps, int skippedStamps, int addedCategories, String? error})>
       importPackFromFile() async {
-    final result = await FilePicker.platform.pickFiles(
-      type: FileType.any,
-      allowMultiple: false,
-      withData: true,
-    );
-    if (result == null || result.files.isEmpty) {
+    Uint8List? rawBytes;
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.any,
+        allowMultiple: false,
+        withData: true,
+      );
+      if (result == null || result.files.isEmpty) {
+        return (
+          success: false,
+          cancelled: true,
+          addedStamps: 0,
+          skippedStamps: 0,
+          addedCategories: 0,
+          error: null,
+        );
+      }
+
+      rawBytes = result.files.single.bytes;
+      if ((rawBytes == null || rawBytes.isEmpty) &&
+          result.files.single.path != null) {
+        rawBytes = await File(result.files.single.path!).readAsBytes();
+      }
+    } catch (e) {
       return (
         success: false,
-        cancelled: true,
+        cancelled: false,
         addedStamps: 0,
         skippedStamps: 0,
         addedCategories: 0,
-        error: null,
+        error: 'تعذر فتح ملف الحزمة: $e',
       );
     }
 
-    Uint8List? rawBytes = result.files.single.bytes;
-    if ((rawBytes == null || rawBytes.isEmpty) && result.files.single.path != null) {
-      rawBytes = await File(result.files.single.path!).readAsBytes();
-    }
     if (rawBytes == null || rawBytes.isEmpty) {
       return (
         success: false,

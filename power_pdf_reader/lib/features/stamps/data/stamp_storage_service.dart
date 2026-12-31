@@ -223,8 +223,8 @@ class StampStorageService {
     builder.add(header.buffer.asUint8List());
     builder.add(indexBytes);
 
-    final lenBuf = ByteData(4);
     for (final blob in imageBlobs) {
+      final lenBuf = ByteData(4);
       lenBuf.setUint32(0, blob.length, Endian.big);
       builder.add(lenBuf.buffer.asUint8List());
       builder.add(blob);
@@ -370,18 +370,50 @@ class StampStorageService {
       final entries = <({CustomStamp stamp, Uint8List pngBytes})>[];
       final rawStamps = decoded['stamps'];
       if (rawStamps is List) {
+        final payloadStart = offset;
+        final validStamps = <CustomStamp>[];
+        bool normalReadValid = true;
+
         for (final item in rawStamps) {
-          if (offset + 4 > bytes.length) break;
+          final parsed = item is Map<String, dynamic>
+              ? CustomStamp.fromJson(item)
+              : null;
+          if (parsed != null) validStamps.add(parsed);
+
+          if (!normalReadValid) continue;
+          if (offset + 4 > bytes.length) {
+            normalReadValid = false;
+            continue;
+          }
           final blobLen = bd.getUint32(offset, Endian.big);
           offset += 4;
-          if (offset + blobLen > bytes.length) break;
+          if (blobLen == 0 || offset + blobLen > bytes.length) {
+            normalReadValid = false;
+            continue;
+          }
           final blob = Uint8List.sublistView(bytes, offset, offset + blobLen);
           offset += blobLen;
 
-          if (item is Map<String, dynamic>) {
-            final parsed = CustomStamp.fromJson(item);
-            if (parsed != null && blob.isNotEmpty) {
-              entries.add((stamp: parsed, pngBytes: Uint8List.fromList(blob)));
+          if (!_isValidPngSlice(blob)) {
+            normalReadValid = false;
+            continue;
+          }
+          if (parsed != null) {
+            entries.add((stamp: parsed, pngBytes: Uint8List.fromList(blob)));
+          }
+        }
+
+        // Fallback لاستعادة ملفات .cstamps القديمة المصدّرة قبل إصلاح lenBuf
+        if (!normalReadValid || entries.length != validStamps.length) {
+          final recoveredBlobs = _extractEmbeddedPngBlobs(bytes, payloadStart);
+          if (recoveredBlobs.isNotEmpty) {
+            entries.clear();
+            final count = math.min(validStamps.length, recoveredBlobs.length);
+            for (int i = 0; i < count; i++) {
+              entries.add((
+                stamp: validStamps[i],
+                pngBytes: recoveredBlobs[i],
+              ));
             }
           }
         }
@@ -401,5 +433,50 @@ class StampStorageService {
         error: e.toString(),
       );
     }
+  }
+
+  static const List<int> _pngHeader = [
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+  ];
+  static const List<int> _pngIend = [
+    0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+  ];
+
+  static bool _matchesBytesAt(Uint8List data, int offset, List<int> pattern) {
+    if (offset < 0 || offset + pattern.length > data.length) return false;
+    for (int i = 0; i < pattern.length; i++) {
+      if (data[offset + i] != pattern[i]) return false;
+    }
+    return true;
+  }
+
+  static bool _isValidPngSlice(Uint8List blob) {
+    return blob.length >= _pngHeader.length + _pngIend.length &&
+        _matchesBytesAt(blob, 0, _pngHeader) &&
+        _matchesBytesAt(blob, blob.length - _pngIend.length, _pngIend);
+  }
+
+  static int _indexOfBytes(Uint8List data, List<int> pattern, int start) {
+    final limit = data.length - pattern.length;
+    for (int i = start; i <= limit; i++) {
+      if (_matchesBytesAt(data, i, pattern)) return i;
+    }
+    return -1;
+  }
+
+  static List<Uint8List> _extractEmbeddedPngBlobs(Uint8List bytes, int start) {
+    final blobs = <Uint8List>[];
+    int pos = start;
+    while (pos < bytes.length) {
+      final pngStart = _indexOfBytes(bytes, _pngHeader, pos);
+      if (pngStart == -1) break;
+      final iendPos =
+          _indexOfBytes(bytes, _pngIend, pngStart + _pngHeader.length);
+      if (iendPos == -1) break;
+      final pngEnd = iendPos + _pngIend.length;
+      blobs.add(Uint8List.fromList(Uint8List.sublistView(bytes, pngStart, pngEnd)));
+      pos = pngEnd;
+    }
+    return blobs;
   }
 }
