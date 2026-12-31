@@ -813,6 +813,7 @@ class PdfIncrementalSaver {
         inkStrokes: const [],
         deletedIds: excludeIds,
         repairForeignSquares: true,
+        deleteForeignIds: false,
       );
       if (updateBytes == null || updateBytes.isEmpty) return null;
 
@@ -1842,6 +1843,7 @@ endobj
     Map<String, PdfStampImageData> stampImages = const {},
     String author = '',
     bool repairForeignSquares = false,
+    bool deleteForeignIds = true,
   }) {
     final nowPdfDate = _formatPdfDate(DateTime.now());
     final authorLine = author.trim().isNotEmpty
@@ -1908,8 +1910,9 @@ endobj
           }
         } else {
           final extId = 'ext_p${pageNumber}_obj${ref.objNum}';
-          final isExtDeleted = deletedIds.contains(extId) ||
-              deletedIds.any((d) => d.startsWith('${extId}_'));
+          final isExtDeleted = deleteForeignIds &&
+              (deletedIds.contains(extId) ||
+                  deletedIds.any((d) => d.startsWith('${extId}_')));
           if (isExtDeleted) {
             // تعليق من برنامج PDF آخر تم حذفه أو تعديله داخل CAESIUM: يُزال القديم وتُكتب النسخة المحدثة إن وجدت
             pageModified = true;
