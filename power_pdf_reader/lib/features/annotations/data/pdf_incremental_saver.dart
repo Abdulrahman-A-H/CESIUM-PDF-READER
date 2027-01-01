@@ -3071,6 +3071,8 @@ $xrefStart
         return AnnotationBlendMode.overlay;
       case 'Lighten':
         return AnnotationBlendMode.lighten;
+      case 'Color':
+        return AnnotationBlendMode.color;
       case 'Difference':
         return AnnotationBlendMode.difference;
       case 'Normal':

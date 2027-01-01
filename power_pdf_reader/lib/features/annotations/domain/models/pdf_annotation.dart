@@ -6,6 +6,7 @@ enum AnnotationBlendMode {
   screen(BlendMode.screen, 'Screen (شاشة)', 'ممتاز للوضع الداكن والمخططات المعكوسة'),
   overlay(BlendMode.overlay, 'Overlay (تراكب)', 'يدمج اللون بشكل طبيعي مع العناصر التحتية'),
   lighten(BlendMode.lighten, 'Lighten (تفتيح)', 'يظهر الأجزاء الفاتحة فقط'),
+  color(BlendMode.color, 'Color (تلوين)', 'يفرض لون التظليل على النصوص الملوّنة مع الحفاظ على سطوعها'),
   difference(BlendMode.difference, 'Difference (فروق)', 'مفيد لمقارنة وتدقيق نسختين من المخططات'),
   normal(BlendMode.srcOver, 'Normal (عادي)', 'شفافية عادية مسطحة');
 
@@ -26,6 +27,8 @@ enum AnnotationBlendMode {
         return '/Overlay';
       case AnnotationBlendMode.lighten:
         return '/Lighten';
+      case AnnotationBlendMode.color:
+        return '/Color';
       case AnnotationBlendMode.difference:
         return '/Difference';
       case AnnotationBlendMode.normal:
