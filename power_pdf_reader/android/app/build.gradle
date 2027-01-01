@@ -29,12 +29,15 @@ if (keystorePropertiesFile.exists()) {
         keystoreProperties.load(reader)
     }
 }
-def hasReleaseKeystore = keystorePropertiesFile.exists() &&
-    keystoreProperties.getProperty('storeFile') != null &&
-    keystoreProperties.getProperty('storePassword') != null &&
-    keystoreProperties.getProperty('keyAlias') != null &&
-    keystoreProperties.getProperty('keyPassword') != null &&
-    file(keystoreProperties.getProperty('storeFile')).exists()
+def releaseStoreFile = keystoreProperties.getProperty('storeFile')
+def releaseStorePassword = System.getenv('ANDROID_KEYSTORE_PASSWORD')?.trim() ?: keystoreProperties.getProperty('storePassword')
+def releaseKeyAlias = System.getenv('ANDROID_KEY_ALIAS')?.trim() ?: keystoreProperties.getProperty('keyAlias')
+def releaseKeyPassword = System.getenv('ANDROID_KEY_PASSWORD')?.trim() ?: keystoreProperties.getProperty('keyPassword')
+def hasReleaseKeystore = releaseStoreFile != null &&
+    releaseStorePassword != null &&
+    releaseKeyAlias != null &&
+    releaseKeyPassword != null &&
+    file(releaseStoreFile).exists()
 
 android {
     namespace "com.powerpdf.reader"
@@ -65,10 +68,10 @@ android {
     signingConfigs {
         release {
             if (hasReleaseKeystore) {
-                keyAlias keystoreProperties.getProperty('keyAlias')
-                keyPassword keystoreProperties.getProperty('keyPassword')
-                storeFile file(keystoreProperties.getProperty('storeFile'))
-                storePassword keystoreProperties.getProperty('storePassword')
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+                storeFile file(releaseStoreFile)
+                storePassword releaseStorePassword
             }
         }
     }
