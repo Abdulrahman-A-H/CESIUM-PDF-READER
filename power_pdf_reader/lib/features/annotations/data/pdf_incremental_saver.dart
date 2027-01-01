@@ -2533,6 +2533,47 @@ $xrefStart
     sb.writeln('h\nf');
   }
 
+  /// تقصير قائمة نقاط خط الـ PDF عند الطرف الذي يحمل رأس حربة حتى لا يبرز الخط خارج الطرف المدبب
+  static List<Offset> _trimPdfPolyline(
+    List<Offset> pts, {
+    required double trimStart,
+    required double trimEnd,
+  }) {
+    if (pts.length < 2 || (trimStart <= 0 && trimEnd <= 0)) return pts;
+    double totalLen = 0.0;
+    for (int i = 0; i < pts.length - 1; i++) {
+      totalLen += (pts[i + 1] - pts[i]).distance;
+    }
+    if (trimStart + trimEnd >= totalLen) return const [];
+
+    final startTarget = trimStart;
+    final endTarget = totalLen - trimEnd;
+    final out = <Offset>[];
+    double acc = 0.0;
+    for (int i = 0; i < pts.length - 1; i++) {
+      final a = pts[i];
+      final b = pts[i + 1];
+      final segLen = (b - a).distance;
+      final segStart = acc;
+      final segEnd = acc + segLen;
+      acc = segEnd;
+      if (segLen < 1e-6 || segEnd < startTarget || segStart > endTarget) {
+        continue;
+      }
+      final t0 = ((startTarget - segStart) / segLen).clamp(0.0, 1.0);
+      final t1 = ((endTarget - segStart) / segLen).clamp(0.0, 1.0);
+      final p0 = Offset(a.dx + (b.dx - a.dx) * t0, a.dy + (b.dy - a.dy) * t0);
+      final p1 = Offset(a.dx + (b.dx - a.dx) * t1, a.dy + (b.dy - a.dy) * t1);
+      if (out.isEmpty || (out.last - p0).distance > 1e-4) {
+        out.add(p0);
+      }
+      if ((out.last - p1).distance > 1e-4) {
+        out.add(p1);
+      }
+    }
+    return out.length >= 2 ? out : const [];
+  }
+
   /// توليد مسار الحبر المتغير السماكة داخل الـ Form XObject ليظهر مطابقاً للوحة الرسم في جميع القارئات
   static String _buildInkAppearanceContent({
     required InkStroke stroke,
@@ -2552,33 +2593,47 @@ $xrefStart
       final sb = StringBuffer(
         'q\n/GS1 gs\n$r $g $b RG\n${stroke.strokeWidth.toStringAsFixed(2)} w\n1 J\n1 j\n$dashCmd',
       );
-      Offset prevStart = Offset(pts.first.x - originX, pts.first.y - originY);
-      sb.writeln('${prevStart.dx.toStringAsFixed(2)} ${prevStart.dy.toStringAsFixed(2)} m');
+      final rawPts = pts
+          .map((p) => Offset(p.x - originX, p.y - originY))
+          .toList(growable: false);
+      final notch = math.max(10.0, stroke.strokeWidth * 4.5) * 0.72;
+      final drawPts = (stroke.arrowStart || stroke.arrowEnd)
+          ? _trimPdfPolyline(
+              rawPts,
+              trimStart: stroke.arrowStart ? notch : 0.0,
+              trimEnd: stroke.arrowEnd ? notch : 0.0,
+            )
+          : rawPts;
 
-      for (int i = 0; i < pts.length - 1; i++) {
-        final p0 = Offset(pts[i].x - originX, pts[i].y - originY);
-        final p1 = Offset(pts[i + 1].x - originX, pts[i + 1].y - originY);
-        final mid = Offset((p0.dx + p1.dx) * 0.5, (p0.dy + p1.dy) * 0.5);
-        final cp1 = prevStart + (p0 - prevStart) * (2.0 / 3.0);
-        final cp2 = mid + (p0 - mid) * (2.0 / 3.0);
-        sb.writeln(
-          '${cp1.dx.toStringAsFixed(2)} ${cp1.dy.toStringAsFixed(2)} ${cp2.dx.toStringAsFixed(2)} ${cp2.dy.toStringAsFixed(2)} ${mid.dx.toStringAsFixed(2)} ${mid.dy.toStringAsFixed(2)} c',
-        );
-        prevStart = mid;
+      if (drawPts.length >= 2) {
+        Offset prevStart = drawPts.first;
+        sb.writeln('${prevStart.dx.toStringAsFixed(2)} ${prevStart.dy.toStringAsFixed(2)} m');
+
+        for (int i = 0; i < drawPts.length - 1; i++) {
+          final p0 = drawPts[i];
+          final p1 = drawPts[i + 1];
+          final mid = Offset((p0.dx + p1.dx) * 0.5, (p0.dy + p1.dy) * 0.5);
+          final cp1 = prevStart + (p0 - prevStart) * (2.0 / 3.0);
+          final cp2 = mid + (p0 - mid) * (2.0 / 3.0);
+          sb.writeln(
+            '${cp1.dx.toStringAsFixed(2)} ${cp1.dy.toStringAsFixed(2)} ${cp2.dx.toStringAsFixed(2)} ${cp2.dy.toStringAsFixed(2)} ${mid.dx.toStringAsFixed(2)} ${mid.dy.toStringAsFixed(2)} c',
+          );
+          prevStart = mid;
+        }
+
+        final last = drawPts.last;
+        sb.writeln('${last.dx.toStringAsFixed(2)} ${last.dy.toStringAsFixed(2)} l\nS');
       }
-
-      final last = Offset(pts.last.x - originX, pts.last.y - originY);
-      sb.writeln('${last.dx.toStringAsFixed(2)} ${last.dy.toStringAsFixed(2)} l\nS');
       if (stroke.arrowStart || stroke.arrowEnd) {
         sb.writeln('$r $g $b rg');
         if (stroke.arrowStart) {
-          final tip = Offset(pts.first.x - originX, pts.first.y - originY);
-          final from = Offset(pts[1].x - originX, pts[1].y - originY);
+          final tip = rawPts.first;
+          final from = rawPts[1];
           _writePdfSpearhead(sb, tip, from, stroke.strokeWidth);
         }
         if (stroke.arrowEnd) {
-          final tip = Offset(pts.last.x - originX, pts.last.y - originY);
-          final from = Offset(pts[pts.length - 2].x - originX, pts[pts.length - 2].y - originY);
+          final tip = rawPts.last;
+          final from = rawPts[rawPts.length - 2];
           _writePdfSpearhead(sb, tip, from, stroke.strokeWidth);
         }
       }

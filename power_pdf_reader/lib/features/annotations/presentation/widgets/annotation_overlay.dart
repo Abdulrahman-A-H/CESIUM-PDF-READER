@@ -337,12 +337,21 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
             ).map((p) => p.offset).toList(growable: false);
             return StrokeGenerator.generateCenterlinePath(pts);
           });
+          final sw = s.strokeWidth * scale;
+          final trimmedPath = (s.arrowStart || s.arrowEnd)
+              ? _trimPathForArrows(
+                  basePath,
+                  strokeWidth: sw,
+                  trimStart: s.arrowStart,
+                  trimEnd: s.arrowEnd,
+                )
+              : basePath;
           final path = _applyStrokeLineStyle(
-            basePath,
+            trimmedPath,
             style: s.lineStyle,
             dash: s.dashLength * scale,
             gap: s.dashGap * scale,
-            strokeWidth: s.strokeWidth * scale,
+            strokeWidth: sw,
           );
           Offset? startTip, startFrom, endTip, endFrom;
           if (s.arrowStart && s.points.length >= 2) {
@@ -2199,12 +2208,21 @@ class _CommittedAnnotationsPainter extends CustomPainter {
           ).map((p) => p.offset).toList(growable: false);
           return StrokeGenerator.generateCenterlinePath(pts);
         });
+        final sw = stroke.strokeWidth * scale;
+        final trimmedPath = (stroke.arrowStart || stroke.arrowEnd)
+            ? _trimPathForArrows(
+                basePath,
+                strokeWidth: sw,
+                trimStart: stroke.arrowStart,
+                trimEnd: stroke.arrowEnd,
+              )
+            : basePath;
         final path = _applyStrokeLineStyle(
-          basePath,
+          trimmedPath,
           style: stroke.lineStyle,
           dash: stroke.dashLength * scale,
           gap: stroke.dashGap * scale,
-          strokeWidth: stroke.strokeWidth * scale,
+          strokeWidth: sw,
         );
 
         final paint = Paint()
@@ -2545,7 +2563,10 @@ class _LiveDrawingPainter extends CustomPainter {
         ..isAntiAlias = true
         ..blendMode = notifier.blendMode;
 
-      if ((end - start).distance < 0.5) {
+      final lineDist = (end - start).distance;
+      final hasArrows =
+          lineDist >= 4.0 && (notifier.lineArrowStart || notifier.lineArrowEnd);
+      if (lineDist < 0.5) {
         canvas.drawCircle(
           start,
           notifier.strokeWidth * 0.5,
@@ -2553,25 +2574,36 @@ class _LiveDrawingPainter extends CustomPainter {
             ..color = notifier.color.withOpacity(notifier.opacity)
             ..style = PaintingStyle.fill,
         );
-      } else if (notifier.lineStyle == StrokeLineStyle.dashed) {
-        final linePath = Path()
-          ..moveTo(start.dx, start.dy)
-          ..lineTo(end.dx, end.dy);
-        canvas.drawPath(
-          _applyStrokeLineStyle(
-            linePath,
-            style: StrokeLineStyle.dashed,
-            dash: notifier.dashLength,
-            gap: notifier.dashGap,
-            strokeWidth: notifier.strokeWidth,
-          ),
-          linePaint,
-        );
       } else {
-        canvas.drawLine(start, end, linePaint);
+        final pullback = _spearheadNotch(notifier.strokeWidth);
+        final trimStart = hasArrows && notifier.lineArrowStart ? pullback : 0.0;
+        final trimEnd = hasArrows && notifier.lineArrowEnd ? pullback : 0.0;
+        if (trimStart + trimEnd < lineDist) {
+          final ux = (end.dx - start.dx) / lineDist;
+          final uy = (end.dy - start.dy) / lineDist;
+          final drawStart = Offset(start.dx + ux * trimStart, start.dy + uy * trimStart);
+          final drawEnd = Offset(end.dx - ux * trimEnd, end.dy - uy * trimEnd);
+          if (notifier.lineStyle == StrokeLineStyle.dashed) {
+            final linePath = Path()
+              ..moveTo(drawStart.dx, drawStart.dy)
+              ..lineTo(drawEnd.dx, drawEnd.dy);
+            canvas.drawPath(
+              _applyStrokeLineStyle(
+                linePath,
+                style: StrokeLineStyle.dashed,
+                dash: notifier.dashLength,
+                gap: notifier.dashGap,
+                strokeWidth: notifier.strokeWidth,
+              ),
+              linePaint,
+            );
+          } else {
+            canvas.drawLine(drawStart, drawEnd, linePaint);
+          }
+        }
       }
 
-      if ((end - start).distance >= 4.0 && (notifier.lineArrowStart || notifier.lineArrowEnd)) {
+      if (hasArrows) {
         final arrowPaint = Paint()
           ..color = notifier.color.withOpacity(notifier.opacity)
           ..style = PaintingStyle.fill
@@ -2844,6 +2876,45 @@ void _drawStampImage(
   canvas.translate(-center.dx, -center.dy);
   canvas.drawImageRect(image, src, rect, paint);
   canvas.restore();
+}
+
+/// المسافة من طرف رأس الحربة (tip) إلى نقطة التقاء الخط بالرأس (notch)
+double _spearheadNotch(double strokeWidth) {
+  final len = math.max(10.0, strokeWidth * 4.5);
+  return len * 0.72;
+}
+
+/// تقصير مسار الخط عند الطرف الذي يحمل رأس حربة حتى لا يبرز الخط خارج الطرف المدبب
+Path _trimPathForArrows(
+  Path source, {
+  required double strokeWidth,
+  required bool trimStart,
+  required bool trimEnd,
+}) {
+  if (!trimStart && !trimEnd) return source;
+  final metrics = source.computeMetrics().toList(growable: false);
+  if (metrics.isEmpty) return source;
+  final totalLen = metrics.fold<double>(0.0, (sum, m) => sum + m.length);
+  final pullback = _spearheadNotch(strokeWidth);
+  final startCut = trimStart ? pullback : 0.0;
+  final endCut = trimEnd ? pullback : 0.0;
+  if (startCut + endCut >= totalLen) return Path();
+
+  final targetEnd = totalLen - endCut;
+  final trimmed = Path();
+  double offset = 0.0;
+  for (final metric in metrics) {
+    final segStart = offset;
+    final segEnd = offset + metric.length;
+    offset = segEnd;
+    if (segEnd <= startCut || segStart >= targetEnd) continue;
+    final localStart = math.max(0.0, startCut - segStart);
+    final localEnd = math.min(metric.length, targetEnd - segStart);
+    if (localEnd > localStart) {
+      trimmed.addPath(metric.extractPath(localStart, localEnd), Offset.zero);
+    }
+  }
+  return trimmed;
 }
 
 /// رسم رأس سهم مصمت بشكل رأس الحربة (Spearhead / Barbed Arrowhead)

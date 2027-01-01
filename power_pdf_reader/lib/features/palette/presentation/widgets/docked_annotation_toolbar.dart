@@ -1449,8 +1449,10 @@ class _PenLinePreviewPainter extends CustomPainter {
       ..strokeCap = StrokeCap.round
       ..isAntiAlias = true;
 
-    final startX = arrowStart ? 4.0 : 0.0;
-    final endXLimit = arrowEnd ? size.width - 4.0 : size.width;
+    final arrowNotch =
+        math.max(8.0, thickness * 3.0).clamp(8.0, 14.0).toDouble() * 0.72;
+    final startX = arrowStart ? arrowNotch : 0.0;
+    final endXLimit = arrowEnd ? size.width - arrowNotch : size.width;
 
     if (lineStyle == StrokeLineStyle.solid) {
       canvas.drawLine(Offset(startX, cy), Offset(endXLimit, cy), paint);
