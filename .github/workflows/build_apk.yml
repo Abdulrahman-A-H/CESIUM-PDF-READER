@@ -57,10 +57,17 @@ jobs:
           if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
             KS_PATH="${{ env.PROJECT_DIR }}/android/app/upload-keystore.jks"
             printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KS_PATH"
-            KS_PASS=$(printf '%s' "$ANDROID_KEYSTORE_PASSWORD" | tr -d '\r\n')
+            export KS_PASS=$(printf '%s' "$ANDROID_KEYSTORE_PASSWORD" | tr -d '\r\n')
             KEY_ALIAS=$(printf '%s' "$ANDROID_KEY_ALIAS" | tr -d '\r\n')
             KEY_PASS=$(printf '%s' "$ANDROID_KEY_PASSWORD" | tr -d '\r\n')
-            keytool -list -keystore "$KS_PATH" -storepass "$KS_PASS" -alias "$KEY_ALIAS"
+            echo "Keystore bytes: $(stat -c%s "$KS_PATH")"
+            echo "Lengths -> pass:${#KS_PASS}, alias:${#KEY_ALIAS}, keypass:${#KEY_PASS}"
+            if ! openssl pkcs12 -info -noout -in "$KS_PATH" -passin env:KS_PASS >/dev/null 2>&1; then
+              echo "❌ OpenSSL on runner ALSO rejected the keystore/password (secret mismatch)."
+            else
+              echo "✅ OpenSSL on runner accepted the keystore/password."
+            fi
+            keytool -list -keystore "$KS_PATH" -storepass:env KS_PASS -alias "$KEY_ALIAS"
             {
               echo "storeFile=upload-keystore.jks"
               echo "storePassword=$KS_PASS"
