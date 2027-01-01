@@ -232,6 +232,12 @@ class DockedAnnotationToolbar extends ConsumerWidget {
       optionsPanel = _StampPickerPanel(
         onClose: () => ref.read(openToolPanelProvider.notifier).state = null,
       );
+    } else if (openPanel == AnnotationType.lasso) {
+      optionsPanel = _LassoOptionsPanel(
+        alignmentSnapEnabled: state.alignmentSnapEnabled,
+        onAlignmentSnapChanged: notifier.setAlignmentSnapEnabled,
+        onClose: () => ref.read(openToolPanelProvider.notifier).state = null,
+      );
     }
 
     final bar = Container(
@@ -359,10 +365,7 @@ class DockedAnnotationToolbar extends ConsumerWidget {
                 tooltip: 'تحديد حر (Lasso)',
                 isSelected: state.activeTool == AnnotationType.lasso,
                 activeColor: const Color(0xFF2979FF),
-                onTap: () {
-                  ref.read(openToolPanelProvider.notifier).state = null;
-                  notifier.selectTool(AnnotationType.lasso);
-                },
+                onTap: () => toggleToolWithPanel(AnnotationType.lasso),
               ),
 
               const SizedBox(width: 6),
@@ -1906,6 +1909,80 @@ class _HighlighterOptionsPanel extends ConsumerWidget {
                 onSelected: onAlignmentSnapChanged,
               ),
             ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _LassoOptionsPanel extends StatelessWidget {
+  final bool alignmentSnapEnabled;
+  final ValueChanged<bool> onAlignmentSnapChanged;
+  final VoidCallback onClose;
+
+  const _LassoOptionsPanel({
+    required this.alignmentSnapEnabled,
+    required this.onAlignmentSnapChanged,
+    required this.onClose,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+      decoration: BoxDecoration(
+        color: const Color(0xFF252525),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: Colors.white.withOpacity(0.12)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.45),
+            blurRadius: 16,
+            offset: const Offset(0, -4),
+          ),
+        ],
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.gesture_rounded, size: 16, color: Color(0xFF2979FF)),
+          const SizedBox(width: 6),
+          const Text(
+            'أداة التحديد الحر',
+            style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(width: 12),
+          FilterChip(
+            avatar: Icon(
+              Icons.align_horizontal_left_rounded,
+              size: 14,
+              color: alignmentSnapEnabled ? Colors.black : Colors.white70,
+            ),
+            label: Text(
+              'محاذاة',
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.bold,
+                color: alignmentSnapEnabled ? Colors.black : Colors.white70,
+              ),
+            ),
+            selected: alignmentSnapEnabled,
+            selectedColor: const Color(0xFF40C4FF),
+            backgroundColor: const Color(0xFF333333),
+            showCheckmark: false,
+            visualDensity: VisualDensity.compact,
+            onSelected: onAlignmentSnapChanged,
+          ),
+          const SizedBox(width: 8),
+          InkWell(
+            onTap: onClose,
+            borderRadius: BorderRadius.circular(12),
+            child: const Padding(
+              padding: EdgeInsets.all(4),
+              child: Icon(Icons.close_rounded, size: 18, color: Colors.white54),
+            ),
           ),
         ],
       ),

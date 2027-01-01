@@ -500,10 +500,22 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
         }
         if (selBox.inflate(14.0).contains(localPos)) {
           // سحب وتحريك العناصر المحددة بزمن استجابة صفري
+          if (state.alignmentSnapEnabled) {
+            _collectSnapTargets(
+              state,
+              excludeAnnotationIds: state.selectedAnnotationIds,
+              excludeInkStrokeIds: state.selectedInkStrokeIds,
+            );
+          } else {
+            _snapTargetXs.clear();
+            _snapTargetYs.clear();
+          }
           _dragStartScreen = localPos;
           _liveNotifier
             ..mode = _LiveMode.dragSelection
-            ..dragOffset = Offset.zero;
+            ..dragOffset = Offset.zero
+            ..snapGuideX = null
+            ..snapGuideY = null;
           _liveNotifier.notify();
           return;
         }
@@ -808,7 +820,20 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
     }
 
     if (_liveNotifier.mode == _LiveMode.dragSelection && _dragStartScreen != null) {
-      _liveNotifier.dragOffset = localPos - _dragStartScreen!;
+      var delta = localPos - _dragStartScreen!;
+      double? guideX;
+      double? guideY;
+      final baseBox = _liveNotifier.selectionBox;
+      if (state.alignmentSnapEnabled && baseBox != null) {
+        final snapped = _snapRectDelta(baseBox, delta);
+        delta = snapped.delta;
+        guideX = snapped.guideX;
+        guideY = snapped.guideY;
+      }
+      _liveNotifier
+        ..dragOffset = delta
+        ..snapGuideX = guideX
+        ..snapGuideY = guideY;
       _liveNotifier.notify();
       return;
     }
@@ -1501,12 +1526,17 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
     return best;
   }
 
-  void _collectSnapTargets(AnnotationState state) {
+  void _collectSnapTargets(
+    AnnotationState state, {
+    Set<String> excludeAnnotationIds = const {},
+    Set<String> excludeInkStrokeIds = const {},
+  }) {
     _snapTargetXs.clear();
     _snapTargetYs.clear();
 
     for (final a in state.annotations) {
       if (a.pageNumber != widget.pageNumber) continue;
+      if (excludeAnnotationIds.contains(a.id)) continue;
       final r = CoordinateConverter.pdfRectToScreenRect(
         pdfRect: a.pdfRect,
         pageSizeOnScreen: widget.pageSizeOnScreen,
@@ -1522,6 +1552,7 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
 
     for (final s in state.inkStrokes) {
       if (s.pageNumber != widget.pageNumber) continue;
+      if (excludeInkStrokeIds.contains(s.id)) continue;
       if (s.brushType != BrushType.ballpoint || s.points.length != 2) continue;
       final p0 = CoordinateConverter.pdfPointToScreen(
         pdfPoint: s.points[0].offset,
@@ -1578,6 +1609,59 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
     }
 
     return (point: Offset(x, y), guideX: guideX, guideY: guideY);
+  }
+
+  ({Offset delta, double? guideX, double? guideY}) _snapRectDelta(
+    Rect baseBox,
+    Offset rawDelta, {
+    double threshold = 10.0,
+  }) {
+    double dx = rawDelta.dx;
+    double dy = rawDelta.dy;
+    double? guideX;
+    double? guideY;
+
+    if (_snapTargetXs.isNotEmpty) {
+      final movedLeft = baseBox.left + rawDelta.dx;
+      final movedRight = baseBox.right + rawDelta.dx;
+      double bestDist = threshold;
+      for (final tx in _snapTargetXs) {
+        final dLeft = (movedLeft - tx).abs();
+        if (dLeft <= bestDist) {
+          bestDist = dLeft;
+          dx = tx - baseBox.left;
+          guideX = tx;
+        }
+        final dRight = (movedRight - tx).abs();
+        if (dRight <= bestDist) {
+          bestDist = dRight;
+          dx = tx - baseBox.right;
+          guideX = tx;
+        }
+      }
+    }
+
+    if (_snapTargetYs.isNotEmpty) {
+      final movedTop = baseBox.top + rawDelta.dy;
+      final movedBottom = baseBox.bottom + rawDelta.dy;
+      double bestDist = threshold;
+      for (final ty in _snapTargetYs) {
+        final dTop = (movedTop - ty).abs();
+        if (dTop <= bestDist) {
+          bestDist = dTop;
+          dy = ty - baseBox.top;
+          guideY = ty;
+        }
+        final dBottom = (movedBottom - ty).abs();
+        if (dBottom <= bestDist) {
+          bestDist = dBottom;
+          dy = ty - baseBox.bottom;
+          guideY = ty;
+        }
+      }
+    }
+
+    return (delta: Offset(dx, dy), guideX: guideX, guideY: guideY);
   }
 
   static ({Offset end, double angleDeg}) _snapLineEnd(
@@ -1829,7 +1913,7 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
 
     final selBox = _liveNotifier.selectionBox!;
     final canGroupStrokes = annotState.selectedInkStrokeIds.length >= 2;
-    final pillWidth = canGroupStrokes ? 260.0 : 216.0;
+    final pillWidth = canGroupStrokes ? 300.0 : 256.0;
     final double pillLeft = selBox.center.dx - pillWidth * 0.5;
     final double clampedLeft = pillLeft
         .clamp(
@@ -1884,6 +1968,22 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
                     tooltip: 'تغيير اللون',
                     visualDensity: VisualDensity.compact,
                     onPressed: _openSelectionColorSheet,
+                  ),
+                  IconButton(
+                    icon: Icon(
+                      Icons.align_horizontal_left_rounded,
+                      size: 19,
+                      color: annotState.alignmentSnapEnabled
+                          ? const Color(0xFF40C4FF)
+                          : Colors.white54,
+                    ),
+                    tooltip: annotState.alignmentSnapEnabled
+                        ? 'إيقاف المحاذاة التلقائية'
+                        : 'تفعيل المحاذاة التلقائية',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => ref
+                        .read(annotationProvider.notifier)
+                        .setAlignmentSnapEnabled(!annotState.alignmentSnapEnabled),
                   ),
                   if (canGroupStrokes)
                     IconButton(
@@ -2290,6 +2390,10 @@ class _LiveDrawingPainter extends CustomPainter {
       canvas.drawRect(box, boxFill);
 
       canvas.restore();
+
+      if (isDragging) {
+        _drawSnapGuides(canvas, size, notifier.snapGuideX, notifier.snapGuideY);
+      }
 
       Offset transformPt(Offset pt) {
         if (isResizing && anchor != null && (scaleX != 1.0 || scaleY != 1.0)) {
