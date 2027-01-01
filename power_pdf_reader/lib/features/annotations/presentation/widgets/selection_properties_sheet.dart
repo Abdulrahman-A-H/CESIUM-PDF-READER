@@ -118,11 +118,13 @@ class _SelectionPropertiesSheetState
     Color? color,
     double? opacity,
     AnnotationBlendMode? blendMode,
+    bool? overlayBoost,
   }) {
     ref.read(annotationProvider.notifier).updateSelectedAnnotations(
           color: color,
           opacity: opacity,
           blendMode: blendMode,
+          overlayBoost: overlayBoost,
           recordHistory: _consumeHistoryFlag(),
           syncNow: false,
         );
@@ -349,6 +351,29 @@ class _SelectionPropertiesSheetState
           }).toList(growable: false),
         ),
         const SizedBox(height: 12),
+        if (sample.blendMode == AnnotationBlendMode.lighten) ...[
+          FilterChip(
+            avatar: Icon(
+              Icons.layers_rounded,
+              size: 14,
+              color: sample.overlayBoost ? Colors.black : Colors.white70,
+            ),
+            label: Text(
+              'تشديد (Overlay)',
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.bold,
+                color: sample.overlayBoost ? Colors.black : Colors.white70,
+              ),
+            ),
+            selected: sample.overlayBoost,
+            selectedColor: Colors.amber,
+            backgroundColor: const Color(0xFF333333),
+            visualDensity: VisualDensity.compact,
+            onSelected: (v) => _updateAnnotations(overlayBoost: v),
+          ),
+          const SizedBox(height: 8),
+        ],
         Row(
           children: [
             const Text(

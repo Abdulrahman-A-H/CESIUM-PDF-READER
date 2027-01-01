@@ -29,6 +29,7 @@ class _SelectedRectDrawable {
   final bool isStamp;
   final ui.Image? stampImage;
   final double rotation;
+  final bool overlayBoost;
 
   const _SelectedRectDrawable({
     required this.rect,
@@ -40,6 +41,7 @@ class _SelectedRectDrawable {
     this.isStamp = false,
     this.stampImage,
     this.rotation = 0.0,
+    this.overlayBoost = false,
   });
 }
 
@@ -119,6 +121,7 @@ class _LiveDrawNotifier extends ChangeNotifier {
   double opacity = 1.0;
   double strokeWidth = 2.5;
   BlendMode blendMode = BlendMode.srcOver;
+  bool overlayBoost = false;
   StrokeLineStyle lineStyle = StrokeLineStyle.solid;
   double dashLength = 8.0;
   double dashGap = 6.0;
@@ -146,6 +149,7 @@ class _LiveDrawNotifier extends ChangeNotifier {
     resizeScaleX = 1.0;
     resizeScaleY = 1.0;
     liveRotationDelta = 0.0;
+    overlayBoost = false;
     notifyListeners();
   }
 
@@ -305,6 +309,8 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
             ? StampImageCache.getCached(a.stampId!)
             : null,
         rotation: a.rotation,
+        overlayBoost:
+            a.overlayBoost && a.blendMode == AnnotationBlendMode.lighten,
       );
     }).toList(growable: false);
 
@@ -730,7 +736,9 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
         ..snapGuideY = guideY
         ..color = state.highlighterColor
         ..opacity = state.highlighterOpacity
-        ..blendMode = state.activeBlendMode.flutterBlendMode;
+        ..blendMode = state.activeBlendMode.flutterBlendMode
+        ..overlayBoost = state.overlayBoost &&
+            state.activeBlendMode == AnnotationBlendMode.lighten;
       _liveNotifier.notify();
     }
   }
@@ -1280,6 +1288,8 @@ class _AnnotationOverlayState extends ConsumerState<AnnotationOverlay> {
           opacity: state.highlighterOpacity,
           blendMode: state.activeBlendMode,
           isFilled: true,
+          overlayBoost: state.overlayBoost &&
+              state.activeBlendMode == AnnotationBlendMode.lighten,
           createdAt: DateTime.now(),
         );
 
@@ -2180,6 +2190,12 @@ class _CommittedAnnotationsPainter extends CustomPainter {
         ..blendMode = annot.blendMode.flutterBlendMode;
 
       canvas.drawRect(screenRect, paint);
+      if (annot.overlayBoost && annot.blendMode == AnnotationBlendMode.lighten) {
+        canvas.drawRect(
+          screenRect,
+          paint..blendMode = BlendMode.overlay,
+        );
+      }
     }
 
     for (final stroke in inkStrokes) {
@@ -2363,6 +2379,9 @@ class _LiveDrawingPainter extends CustomPainter {
           ..strokeWidth = r.strokeWidth
           ..blendMode = r.blendMode;
         canvas.drawRect(r.rect, p);
+        if (r.overlayBoost) {
+          canvas.drawRect(r.rect, p..blendMode = BlendMode.overlay);
+        }
       }
 
       for (final s in notifier.selectedStrokes) {
@@ -2755,6 +2774,9 @@ class _LiveDrawingPainter extends CustomPainter {
         ..style = PaintingStyle.fill
         ..blendMode = notifier.blendMode;
       canvas.drawRect(rect, fillPaint);
+      if (notifier.overlayBoost) {
+        canvas.drawRect(rect, fillPaint..blendMode = BlendMode.overlay);
+      }
 
       final borderPaint = Paint()
         ..color = Colors.white.withOpacity(0.6)

@@ -416,6 +416,7 @@ class PdfIncrementalSaver {
                     final colorVal = (decoded['c'] as num?)?.toInt() ?? 0xFFFFFF00;
                     final opacity =
                         ((decoded['o'] as num?)?.toDouble() ?? 0.5).clamp(0.0, 1.0).toDouble();
+                    final overlayBoost = decoded['ob'] == true;
                     final createdAtMs = (decoded['t'] as num?)?.toInt() ?? 0;
 
                     annotations.add(
@@ -429,6 +430,7 @@ class PdfIncrementalSaver {
                         blendMode: blendMode,
                         isFilled: isFilled,
                         strokeWidth: strokeWidth,
+                        overlayBoost: overlayBoost,
                         createdAt: DateTime.fromMillisecondsSinceEpoch(createdAtMs),
                       ),
                     );
@@ -2094,19 +2096,48 @@ endobj
         final b = (annot.color.blue / 255.0).toStringAsFixed(3);
         final ca = annot.opacity.toStringAsFixed(2);
         final bmName = annot.blendMode.pdfExtGStateName;
+        final useOverlayBoost =
+            annot.overlayBoost && annot.blendMode == AnnotationBlendMode.lighten;
 
         final String apContent;
+        final String gsEntries;
         if (annot.isFilled) {
-          apContent =
-              'q\n/GS1 gs\n$r $g $b rg\n0 0 ${w.toStringAsFixed(2)} ${h.toStringAsFixed(2)} re\nf\nQ\n';
+          final rectCmd =
+              '$r $g $b rg\n0 0 ${w.toStringAsFixed(2)} ${h.toStringAsFixed(2)} re\nf\n';
+          apContent = useOverlayBoost
+              ? 'q\n/GS1 gs\n${rectCmd}Q\nq\n/GS2 gs\n${rectCmd}Q\n'
+              : 'q\n/GS1 gs\n${rectCmd}Q\n';
         } else {
           final sw = annot.strokeWidth
               .clamp(0.5, math.max(0.5, math.min(w, h) / 2))
               .toDouble();
           final inset = sw / 2.0;
-          apContent =
-              'q\n/GS1 gs\n$r $g $b RG\n${sw.toStringAsFixed(2)} w\n${inset.toStringAsFixed(2)} ${inset.toStringAsFixed(2)} ${(w - sw).toStringAsFixed(2)} ${(h - sw).toStringAsFixed(2)} re\nS\nQ\n';
+          final rectCmd =
+              '$r $g $b RG\n${sw.toStringAsFixed(2)} w\n${inset.toStringAsFixed(2)} ${inset.toStringAsFixed(2)} ${(w - sw).toStringAsFixed(2)} ${(h - sw).toStringAsFixed(2)} re\nS\n';
+          apContent = useOverlayBoost
+              ? 'q\n/GS1 gs\n${rectCmd}Q\nq\n/GS2 gs\n${rectCmd}Q\n'
+              : 'q\n/GS1 gs\n${rectCmd}Q\n';
         }
+
+        gsEntries = useOverlayBoost
+            ? '''      /GS1 <<
+        /Type /ExtGState
+        /BM $bmName
+        /CA $ca
+        /ca $ca
+      >>
+      /GS2 <<
+        /Type /ExtGState
+        /BM /Overlay
+        /CA $ca
+        /ca $ca
+      >>'''
+            : '''      /GS1 <<
+        /Type /ExtGState
+        /BM $bmName
+        /CA $ca
+        /ca $ca
+      >>''';
 
         updatedEntries[apObjNum] = doc.bytes.length + builder.length;
         writeAscii('''$apObjNum 0 obj
@@ -2118,12 +2149,7 @@ endobj
   /Matrix [1 0 0 1 0 0]
   /Resources <<
     /ExtGState <<
-      /GS1 <<
-        /Type /ExtGState
-        /BM $bmName
-        /CA $ca
-        /ca $ca
-      >>
+$gsEntries
     >>
   >>
   /Length ${apContent.length}
@@ -2141,6 +2167,7 @@ endobj
           'cs': 1,
           'type': annot.type.name,
           'bm': annot.blendMode.name,
+          if (annot.overlayBoost) 'ob': true,
           'f': annot.isFilled,
           'sw': annot.strokeWidth,
           'c': annot.color.value,

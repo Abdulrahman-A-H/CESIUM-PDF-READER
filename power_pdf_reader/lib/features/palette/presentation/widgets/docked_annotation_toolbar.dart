@@ -213,10 +213,12 @@ class DockedAnnotationToolbar extends ConsumerWidget {
         color: state.highlighterColor,
         opacity: state.highlighterOpacity,
         blendMode: state.activeBlendMode,
+        overlayBoost: state.overlayBoost,
         alignmentSnapEnabled: state.alignmentSnapEnabled,
         onColorChanged: notifier.setHighlighterColor,
         onOpacityChanged: notifier.setHighlighterOpacity,
         onBlendModeChanged: notifier.setBlendMode,
+        onOverlayBoostChanged: notifier.setOverlayBoost,
         onAlignmentSnapChanged: notifier.setAlignmentSnapEnabled,
         onClose: () => ref.read(openToolPanelProvider.notifier).state = null,
       );
@@ -1732,10 +1734,12 @@ class _HighlighterOptionsPanel extends ConsumerWidget {
   final Color color;
   final double opacity;
   final AnnotationBlendMode blendMode;
+  final bool overlayBoost;
   final bool alignmentSnapEnabled;
   final ValueChanged<Color> onColorChanged;
   final ValueChanged<double> onOpacityChanged;
   final ValueChanged<AnnotationBlendMode> onBlendModeChanged;
+  final ValueChanged<bool> onOverlayBoostChanged;
   final ValueChanged<bool> onAlignmentSnapChanged;
   final VoidCallback onClose;
 
@@ -1743,10 +1747,12 @@ class _HighlighterOptionsPanel extends ConsumerWidget {
     required this.color,
     required this.opacity,
     required this.blendMode,
+    required this.overlayBoost,
     required this.alignmentSnapEnabled,
     required this.onColorChanged,
     required this.onOpacityChanged,
     required this.onBlendModeChanged,
+    required this.onOverlayBoostChanged,
     required this.onAlignmentSnapChanged,
     required this.onClose,
   });
@@ -1860,6 +1866,31 @@ class _HighlighterOptionsPanel extends ConsumerWidget {
             ),
           ),
           const SizedBox(height: 6),
+
+          if (blendMode == AnnotationBlendMode.lighten) ...[
+            FilterChip(
+              avatar: Icon(
+                Icons.layers_rounded,
+                size: 14,
+                color: overlayBoost ? Colors.black : Colors.white70,
+              ),
+              label: Text(
+                'تشديد (Overlay)',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.bold,
+                  color: overlayBoost ? Colors.black : Colors.white70,
+                ),
+              ),
+              tooltip: 'يضيف طبقة Overlay فوق Lighten لتقوية التشبّع والحدة في كائن PDF واحد',
+              selected: overlayBoost,
+              selectedColor: Colors.amber,
+              backgroundColor: const Color(0xFF333333),
+              visualDensity: VisualDensity.compact,
+              onSelected: onOverlayBoostChanged,
+            ),
+            const SizedBox(height: 4),
+          ],
 
           // شريط الشفافية
           Row(

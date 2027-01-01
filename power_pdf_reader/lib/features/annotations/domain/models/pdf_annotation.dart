@@ -64,6 +64,7 @@ class PdfAnnotation {
   final double strokeWidth;
   final String? stampId;
   final double rotation; // زاوية الدوران بالراديان (للأختام)
+  final bool overlayBoost; // طبقة Overlay إضافية لتشديد اللون مع Lighten
   final DateTime createdAt;
 
   const PdfAnnotation({
@@ -78,6 +79,7 @@ class PdfAnnotation {
     this.strokeWidth = 2.0,
     this.stampId,
     this.rotation = 0.0,
+    this.overlayBoost = false,
     required this.createdAt,
   });
 
@@ -93,6 +95,7 @@ class PdfAnnotation {
     double? strokeWidth,
     String? stampId,
     double? rotation,
+    bool? overlayBoost,
     DateTime? createdAt,
   }) {
     return PdfAnnotation(
@@ -107,6 +110,7 @@ class PdfAnnotation {
       strokeWidth: strokeWidth ?? this.strokeWidth,
       stampId: stampId ?? this.stampId,
       rotation: rotation ?? this.rotation,
+      overlayBoost: overlayBoost ?? this.overlayBoost,
       createdAt: createdAt ?? this.createdAt,
     );
   }

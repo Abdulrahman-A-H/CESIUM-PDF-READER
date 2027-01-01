@@ -77,6 +77,7 @@ class AnnotationState {
   final Color activeColor;
   final double activeOpacity;
   final AnnotationBlendMode activeBlendMode;
+  final bool overlayBoost;
   final double strokeSizeMultiplier;
   final EraserMode eraserMode;
   final double eraserSize;
@@ -128,6 +129,7 @@ class AnnotationState {
     this.activeColor = const Color(0xFF1E88E5),
     this.activeOpacity = 1.0,
     this.activeBlendMode = AnnotationBlendMode.multiply,
+    this.overlayBoost = false,
     this.strokeSizeMultiplier = 1.0,
     this.eraserMode = EraserMode.stroke,
     this.eraserSize = 20.0,
@@ -197,6 +199,7 @@ class AnnotationState {
     Color? activeColor,
     double? activeOpacity,
     AnnotationBlendMode? activeBlendMode,
+    bool? overlayBoost,
     double? strokeSizeMultiplier,
     EraserMode? eraserMode,
     double? eraserSize,
@@ -252,6 +255,7 @@ class AnnotationState {
       activeColor: activeColor ?? this.activeColor,
       activeOpacity: activeOpacity ?? this.activeOpacity,
       activeBlendMode: activeBlendMode ?? this.activeBlendMode,
+      overlayBoost: overlayBoost ?? this.overlayBoost,
       strokeSizeMultiplier: strokeSizeMultiplier ?? this.strokeSizeMultiplier,
       eraserMode: eraserMode ?? this.eraserMode,
       eraserSize: eraserSize ?? this.eraserSize,
@@ -308,6 +312,7 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
   static const String _keyHighlighterColor = 'cesium_tool_settings_v1_highlighter_color';
   static const String _keyHighlighterOpacity = 'cesium_tool_settings_v1_highlighter_opacity';
   static const String _keyBlendMode = 'cesium_tool_settings_v1_blend_mode';
+  static const String _keyOverlayBoost = 'cesium_tool_settings_v1_overlay_boost';
   static const String _keyStrokeSizeMultiplier = 'cesium_tool_settings_v1_stroke_size_multiplier';
   static const String _keyEraserMode = 'cesium_tool_settings_v1_eraser_mode';
   static const String _keyEraserSize = 'cesium_tool_settings_v1_eraser_size';
@@ -488,6 +493,12 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
                   AnnotationBlendMode.values, prefs.getString(_keyBlendMode)) ??
               state.activeBlendMode);
 
+      final savedOverlayBoost = prefs.getBool(_keyOverlayBoost);
+      final overlayBoost =
+          modified.contains(_keyOverlayBoost) || savedOverlayBoost == null
+              ? state.overlayBoost
+              : savedOverlayBoost;
+
       final savedMultiplier = prefs.getDouble(_keyStrokeSizeMultiplier);
       final strokeSizeMultiplier = modified.contains(_keyStrokeSizeMultiplier) ||
               savedMultiplier == null
@@ -552,6 +563,7 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
                 : (isFountainTool ? fountainColor : penColor)),
         activeOpacity: isHighlighterTool ? highlighterOpacity : 1.0,
         activeBlendMode: activeBlendMode,
+        overlayBoost: overlayBoost,
         strokeSizeMultiplier: strokeSizeMultiplier,
         eraserMode: eraserMode,
         eraserSize: eraserSize,
@@ -1246,6 +1258,11 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
   void setBlendMode(AnnotationBlendMode blendMode) {
     state = state.copyWith(activeBlendMode: blendMode);
     unawaited(_saveSetting(_keyBlendMode, (p) => p.setString(_keyBlendMode, blendMode.name)));
+  }
+
+  void setOverlayBoost(bool enabled) {
+    state = state.copyWith(overlayBoost: enabled);
+    unawaited(_saveSetting(_keyOverlayBoost, (p) => p.setBool(_keyOverlayBoost, enabled)));
   }
 
   void setOpacity(double opacity) {
@@ -1998,11 +2015,15 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
     Color? color,
     double? opacity,
     AnnotationBlendMode? blendMode,
+    bool? overlayBoost,
     bool recordHistory = true,
     bool syncNow = false,
   }) {
     if (state.selectedAnnotationIds.isEmpty) return;
-    if (color == null && opacity == null && blendMode == null) return;
+    if (color == null &&
+        opacity == null &&
+        blendMode == null &&
+        overlayBoost == null) return;
 
     if (recordHistory) _pushHistorySnapshot();
 
@@ -2018,6 +2039,7 @@ class AnnotationNotifier extends StateNotifier<AnnotationState> {
         color: color ?? a.color,
         opacity: opacity != null ? opacity.clamp(0.1, 1.0).toDouble() : a.opacity,
         blendMode: blendMode ?? a.blendMode,
+        overlayBoost: overlayBoost ?? a.overlayBoost,
       );
     }).toList();
 

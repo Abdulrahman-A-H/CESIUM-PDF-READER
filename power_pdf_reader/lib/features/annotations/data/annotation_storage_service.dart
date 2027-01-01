@@ -219,6 +219,7 @@ class AnnotationStorageService {
       'strokeWidth': a.strokeWidth,
       if (a.stampId != null) 'stampId': a.stampId,
       if (a.rotation != 0.0) 'rotation': a.rotation,
+      if (a.overlayBoost) 'overlayBoost': true,
       'createdAt': a.createdAt.millisecondsSinceEpoch,
     };
   }
@@ -250,6 +251,7 @@ class AnnotationStorageService {
         strokeWidth: (m['strokeWidth'] as num?)?.toDouble() ?? 2.0,
         stampId: m['stampId'] as String?,
         rotation: (m['rotation'] as num?)?.toDouble() ?? 0.0,
+        overlayBoost: m['overlayBoost'] as bool? ?? false,
         createdAt: DateTime.fromMillisecondsSinceEpoch(m['createdAt'] as int? ?? 0),
       );
     } catch (_) {
