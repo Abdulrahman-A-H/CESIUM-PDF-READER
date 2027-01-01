@@ -1,0 +1,298 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <!-- Background -->
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1E2028"/>
+      <stop offset="55%" stop-color="#13141A"/>
+      <stop offset="100%" stop-color="#0B0C10"/>
+    </linearGradient>
+
+    <!-- Stronger ambient warm golden aura around energized stack -->
+    <radialGradient id="ambientGold" cx="53%" cy="42%" r="54%">
+      <stop offset="0%" stop-color="#F59E0B" stop-opacity="0.38"/>
+      <stop offset="42%" stop-color="#D97706" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Energy bounce glow on desk beneath bottom book -->
+    <radialGradient id="deskBounce" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FBBF24" stop-opacity="0.28"/>
+      <stop offset="60%" stop-color="#F59E0B" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#F59E0B" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Impact flare on top book -->
+    <radialGradient id="impactFlare" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FFFBEB" stop-opacity="0.98"/>
+      <stop offset="28%" stop-color="#FDE047" stop-opacity="0.72"/>
+      <stop offset="65%" stop-color="#F59E0B" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#F59E0B" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Book 1 (Bottom) gradients -->
+    <linearGradient id="b1Top" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2E3444"/>
+      <stop offset="100%" stop-color="#191D27"/>
+    </linearGradient>
+    <linearGradient id="b1Spine" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#262B38"/>
+      <stop offset="100%" stop-color="#13161E"/>
+    </linearGradient>
+    <linearGradient id="b1Pages" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#E2D6BE"/>
+      <stop offset="50%" stop-color="#F5ECDA"/>
+      <stop offset="100%" stop-color="#C8B99D"/>
+    </linearGradient>
+
+    <!-- Book 2 (Middle) gradients -->
+    <linearGradient id="b2Top" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3E455A"/>
+      <stop offset="100%" stop-color="#212634"/>
+    </linearGradient>
+    <linearGradient id="b2Spine" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#343A4C"/>
+      <stop offset="100%" stop-color="#181C26"/>
+    </linearGradient>
+    <linearGradient id="b2Pages" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#E8DCC6"/>
+      <stop offset="55%" stop-color="#FAF2E3"/>
+      <stop offset="100%" stop-color="#CEC0A3"/>
+    </linearGradient>
+
+    <!-- Book 3 (Top) gradients -->
+    <linearGradient id="b3Top" x1="20%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#4D566E"/>
+      <stop offset="45%" stop-color="#2F3545"/>
+      <stop offset="100%" stop-color="#1C202B"/>
+    </linearGradient>
+    <linearGradient id="b3RimGlow" x1="55%" y1="10%" x2="30%" y2="95%">
+      <stop offset="0%" stop-color="#FEF08A" stop-opacity="0.62"/>
+      <stop offset="38%" stop-color="#F59E0B" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#F59E0B" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="b3Spine" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#3F372A"/>
+      <stop offset="100%" stop-color="#1B1712"/>
+    </linearGradient>
+    <linearGradient id="b3Pages" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#EDE3CE"/>
+      <stop offset="50%" stop-color="#FFF9EB"/>
+      <stop offset="100%" stop-color="#D4C7AD"/>
+    </linearGradient>
+
+    <!-- Gold accent & lightning gradients -->
+    <linearGradient id="boltFill" x1="65%" y1="0%" x2="35%" y2="100%">
+      <stop offset="0%" stop-color="#FFFCEB"/>
+      <stop offset="28%" stop-color="#FDE047"/>
+      <stop offset="68%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#D97706"/>
+    </linearGradient>
+    <linearGradient id="boltCore" x1="60%" y1="0%" x2="40%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="60%" stop-color="#FEF3C7"/>
+      <stop offset="100%" stop-color="#FBBF24" stop-opacity="0.45"/>
+    </linearGradient>
+    <linearGradient id="goldBand" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FEF08A"/>
+      <stop offset="50%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#B45309"/>
+    </linearGradient>
+    <linearGradient id="borderShine" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FDE68A" stop-opacity="0.32"/>
+      <stop offset="40%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#F59E0B" stop-opacity="0.22"/>
+    </linearGradient>
+
+    <!-- Shadows & Glow Filters -->
+    <filter id="deskShadow" x="-25%" y="-25%" width="150%" height="150%">
+      <feGaussianBlur stdDeviation="16"/>
+    </filter>
+    <filter id="bookShadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="8" stdDeviation="7" flood-color="#050608" flood-opacity="0.65"/>
+    </filter>
+    <filter id="boltGlowOuter" x="-80%" y="-40%" width="260%" height="190%">
+      <feGaussianBlur stdDeviation="18" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+      </feMerge>
+    </filter>
+    <filter id="boltGlowInner" x="-50%" y="-30%" width="200%" height="160%">
+      <feGaussianBlur stdDeviation="5.5" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="edgeArcGlow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="4" result="b1"/>
+      <feGaussianBlur stdDeviation="1.5" result="b2"/>
+      <feMerge>
+        <feMergeNode in="b1"/>
+        <feMergeNode in="b2"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="sparkBlur" x="-100%" y="-100%" width="300%" height="300%">
+      <feGaussianBlur stdDeviation="3"/>
+    </filter>
+  </defs>
+
+  <!-- Rounded App Icon Base -->
+  <rect x="0" y="0" width="512" height="512" rx="112" ry="112" fill="url(#bgGrad)"/>
+  <rect x="0" y="0" width="512" height="512" rx="112" ry="112" fill="url(#ambientGold)"/>
+  <rect x="2" y="2" width="508" height="508" rx="110" ry="110" fill="none" stroke="url(#borderShine)" stroke-width="2.5"/>
+
+  <!-- Soft shadow + warm electrified bounce on desk surface -->
+  <ellipse cx="256" cy="404" rx="158" ry="44" fill="#000000" opacity="0.62" filter="url(#deskShadow)"/>
+  <ellipse cx="256" cy="408" rx="176" ry="38" fill="url(#deskBounce)"/>
+
+  <!-- ==================== BOOK 1 (Bottom, tilted slightly left) ==================== -->
+  <g transform="translate(0, 6) rotate(-5, 256, 355)" filter="url(#bookShadow)">
+    <!-- Bottom cover lip -->
+    <polygon points="94,352 246,412 418,354 266,296" fill="#0E1016"/>
+    <!-- Left spine face -->
+    <polygon points="94,322 246,382 246,414 94,354" fill="url(#b1Spine)"/>
+    <line x1="108" y1="328" x2="108" y2="360" stroke="#FDE68A" stroke-opacity="0.45" stroke-width="2"/>
+    <line x1="238" y1="379" x2="238" y2="410" stroke="#000000" stroke-opacity="0.45" stroke-width="2.5"/>
+    <!-- Right page block -->
+    <polygon points="246,382 416,325 416,353 246,410" fill="url(#b1Pages)"/>
+    <g stroke="#9E927C" stroke-width="0.9" opacity="0.58">
+      <line x1="246" y1="388" x2="415" y2="331"/>
+      <line x1="246" y1="393" x2="415" y2="336"/>
+      <line x1="246" y1="398" x2="415" y2="341"/>
+      <line x1="246" y1="403" x2="415" y2="346"/>
+    </g>
+    <!-- Top cover face -->
+    <polygon points="94,322 266,266 418,324 246,382" fill="url(#b1Top)"/>
+    <!-- Gold spine clasp stripe -->
+    <polygon points="122,334 134,339 134,370 122,365" fill="url(#goldBand)" opacity="0.85"/>
+
+    <!-- Electrified glowing edge rim on Book 1 -->
+    <g filter="url(#edgeArcGlow)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <polyline points="94,322 246,382 418,324" stroke="#F59E0B" stroke-width="2.6" opacity="0.9"/>
+      <polyline points="94,322 246,382 418,324" stroke="#FEF9C3" stroke-width="1.0" opacity="0.95"/>
+      <!-- Bottom corner crackling rim -->
+      <polyline points="246,382 246,414 94,354" stroke="#FBBF24" stroke-width="1.8" opacity="0.65"/>
+      <polyline points="246,410 416,353 416,325" stroke="#FBBF24" stroke-width="1.6" opacity="0.72"/>
+    </g>
+  </g>
+
+  <!-- ==================== BOOK 2 (Middle, shifted & tilted right) ==================== -->
+  <g transform="translate(8, -4) rotate(4, 256, 305)" filter="url(#bookShadow)">
+    <!-- Left spine face -->
+    <polygon points="104,274 252,330 252,360 104,304" fill="url(#b2Spine)"/>
+    <!-- Right page block -->
+    <polygon points="252,330 408,274 408,301 252,357" fill="url(#b2Pages)"/>
+    <g stroke="#A69880" stroke-width="0.9" opacity="0.6">
+      <line x1="252" y1="336" x2="407" y2="280"/>
+      <line x1="252" y1="341" x2="407" y2="285"/>
+      <line x1="252" y1="346" x2="407" y2="290"/>
+      <line x1="252" y1="351" x2="407" y2="295"/>
+    </g>
+    <!-- Top cover face -->
+    <polygon points="104,274 260,220 408,274 252,330" fill="url(#b2Top)"/>
+    <!-- Gold ribbon bookmark hanging out right side -->
+    <polygon points="348,296 364,290 364,330 356,322 348,330" fill="url(#goldBand)"/>
+    <line x1="244" y1="327" x2="244" y2="357" stroke="#000000" stroke-opacity="0.4" stroke-width="2"/>
+
+    <!-- Electrified glowing edge rim on Book 2 -->
+    <g filter="url(#edgeArcGlow)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <polyline points="104,274 252,330 408,274" stroke="#F59E0B" stroke-width="2.8" opacity="0.95"/>
+      <polyline points="104,274 252,330 408,274" stroke="#FFFBEB" stroke-width="1.1" opacity="0.95"/>
+      <!-- Glowing vertical spine corner -->
+      <line x1="252" y1="330" x2="252" y2="360" stroke="#FDE047" stroke-width="2" opacity="0.78"/>
+      <line x1="104" y1="274" x2="104" y2="304" stroke="#FBBF24" stroke-width="1.6" opacity="0.65"/>
+    </g>
+  </g>
+
+  <!-- ==================== BOOK 3 (Top, slight casual counter-tilt) ==================== -->
+  <g transform="translate(-6, -12) rotate(-3, 256, 255)" filter="url(#bookShadow)">
+    <!-- Left spine face -->
+    <polygon points="116,226 254,280 254,308 116,254" fill="url(#b3Spine)"/>
+    <polygon points="134,233 144,237 144,265 134,261" fill="url(#goldBand)"/>
+    <polygon points="222,267 232,271 232,299 222,295" fill="url(#goldBand)" opacity="0.9"/>
+    <!-- Right page block -->
+    <polygon points="254,280 398,226 398,251 254,305" fill="url(#b3Pages)"/>
+    <g stroke="#B0A28A" stroke-width="0.9" opacity="0.6">
+      <line x1="254" y1="286" x2="397" y2="232"/>
+      <line x1="254" y1="291" x2="397" y2="237"/>
+      <line x1="254" y1="296" x2="397" y2="242"/>
+      <line x1="254" y1="301" x2="397" y2="247"/>
+    </g>
+    <!-- Top cover face -->
+    <polygon points="116,226 260,174 398,226 254,280" fill="url(#b3Top)"/>
+    <polygon points="116,226 260,174 398,226 254,280" fill="url(#b3RimGlow)"/>
+    <!-- Embossed minimal cover line -->
+    <polygon points="148,225 260,185 366,225 254,266" fill="none" stroke="#FDE68A" stroke-opacity="0.28" stroke-width="1.2"/>
+
+    <!-- Strongly charged golden perimeter of Top Book -->
+    <g filter="url(#edgeArcGlow)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <polygon points="116,226 260,174 398,226 254,280" stroke="#F59E0B" stroke-width="3.2" opacity="0.95"/>
+      <polygon points="116,226 260,174 398,226 254,280" stroke="#FFFBEB" stroke-width="1.25" opacity="1"/>
+      <line x1="254" y1="280" x2="254" y2="308" stroke="#FDE047" stroke-width="2.2" opacity="0.88"/>
+    </g>
+  </g>
+
+  <!-- ==================== ELECTRICITY CASCADING ACROSS THE BOOKS ==================== -->
+  <g filter="url(#edgeArcGlow)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Crackling surface veins radiating from impact point across Book 3 -->
+    <polyline points="244,212 206,204 186,216 154,210 118,220" stroke="#FDE047" stroke-width="2.0" opacity="0.92"/>
+    <polyline points="244,212 206,204 186,216 154,210 118,220" stroke="#FFFFFF" stroke-width="0.9" opacity="0.95"/>
+
+    <polyline points="260,211 292,202 320,214 358,204 388,212" stroke="#FDE047" stroke-width="2.0" opacity="0.92"/>
+    <polyline points="260,211 292,202 320,214 358,204 388,212" stroke="#FFFFFF" stroke-width="0.9" opacity="0.95"/>
+
+    <polyline points="248,220 242,238 256,248 248,268" stroke="#FDE047" stroke-width="2.1" opacity="0.95"/>
+    <polyline points="248,220 242,238 256,248 248,268" stroke="#FFFFFF" stroke-width="0.95" opacity="1"/>
+
+    <!-- Arc leaping from Book 3 front edge down onto Book 2 -->
+    <polyline points="248,268 238,284 252,296 244,316" stroke="#F59E0B" stroke-width="2.6" opacity="0.92"/>
+    <polyline points="248,268 238,284 252,296 244,316" stroke="#FFFBEB" stroke-width="1.15" opacity="1"/>
+
+    <!-- Arc leaping from Book 3 left corner down along spine of Book 2 -->
+    <polyline points="115,244 100,262 114,272 104,288" stroke="#FDE047" stroke-width="1.9" opacity="0.86"/>
+    <polyline points="115,244 100,262 114,272 104,288" stroke="#FFFFFF" stroke-width="0.85" opacity="0.9"/>
+
+    <!-- Arc leaping from Book 3 right page corner down onto Book 2 right edge -->
+    <polyline points="392,230 406,248 394,262 414,282" stroke="#FDE047" stroke-width="2.0" opacity="0.9"/>
+    <polyline points="392,230 406,248 394,262 414,282" stroke="#FFFFFF" stroke-width="0.9" opacity="0.92"/>
+
+    <!-- Arc leaping from Book 2 down onto Book 1 front edge -->
+    <polyline points="262,328 274,344 258,360 264,382" stroke="#F59E0B" stroke-width="2.4" opacity="0.88"/>
+    <polyline points="262,328 274,344 258,360 264,382" stroke="#FFFBEB" stroke-width="1.0" opacity="0.95"/>
+
+    <!-- Small crackling arc off Book 1 bottom-left edge -->
+    <polyline points="124,352 106,366 118,376 102,388" stroke="#FBBF24" stroke-width="1.7" opacity="0.8"/>
+    <polyline points="124,352 106,366 118,376 102,388" stroke="#FFFFFF" stroke-width="0.75" opacity="0.85"/>
+
+    <!-- Small crackling arc off Book 1 right edge -->
+    <polyline points="402,324 420,336 410,350 426,362" stroke="#FBBF24" stroke-width="1.7" opacity="0.82"/>
+    <polyline points="402,324 420,336 410,350 426,362" stroke="#FFFFFF" stroke-width="0.75" opacity="0.88"/>
+  </g>
+
+  <!-- ==================== IMPACT FLARE ON TOP BOOK ==================== -->
+  <ellipse cx="252" cy="212" rx="76" ry="26" fill="url(#impactFlare)"/>
+  <ellipse cx="252" cy="212" rx="30" ry="11" fill="#FFFBEB" opacity="0.92" filter="url(#sparkBlur)"/>
+
+  <!-- ==================== GOLDEN LIGHTNING BOLT (Caesium Strike) ==================== -->
+  <g filter="url(#boltGlowOuter)" opacity="0.76">
+    <polygon points="328,58 242,158 292,158 246,218 336,130 282,130" fill="#F59E0B"/>
+  </g>
+  <g filter="url(#boltGlowInner)">
+    <polygon points="334,54 240,156 290,156 244,218 338,128 286,128" fill="url(#boltFill)"/>
+  </g>
+  <polygon points="322,68 258,148 295,148 256,204 322,136 286,136" fill="url(#boltCore)"/>
+
+  <!-- Floating Electric Sparks around the stack -->
+  <g fill="#FEF08A">
+    <circle cx="196" cy="196" r="3.2" opacity="0.92"/>
+    <circle cx="308" cy="190" r="2.8" opacity="0.88"/>
+    <circle cx="96" cy="296" r="2.4" opacity="0.82"/>
+    <circle cx="424" cy="292" r="2.6" opacity="0.86"/>
+    <circle cx="132" cy="390" r="2.1" opacity="0.76"/>
+    <circle cx="394" cy="378" r="2.2" opacity="0.78"/>
+    <circle cx="272" cy="174" r="1.9" opacity="0.84"/>
+    <circle cx="164" cy="260" r="1.8" opacity="0.72"/>
+    <circle cx="348" cy="268" r="1.8" opacity="0.74"/>
+  </g>
+</svg>
