@@ -47,6 +47,26 @@ jobs:
           cd ${{ env.PROJECT_DIR }}
           flutter pub get
 
+      - name: 🔐 Configure Persistent Android Signing Keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > "${{ env.PROJECT_DIR }}/android/app/upload-keystore.jks"
+            {
+              echo "storeFile=upload-keystore.jks"
+              echo "storePassword=$ANDROID_KEYSTORE_PASSWORD"
+              echo "keyAlias=$ANDROID_KEY_ALIAS"
+              echo "keyPassword=$ANDROID_KEY_PASSWORD"
+            } > "${{ env.PROJECT_DIR }}/android/key.properties"
+            echo "✅ Persistent release keystore configured."
+          else
+            echo "⚠️ Keystore secrets not set; falling back to debug signing."
+          fi
+
       - name: 🛠️ Run Flutter Static Analysis
         run: |
           cd ${{ env.PROJECT_DIR }}
@@ -55,12 +75,12 @@ jobs:
       - name: 🔨 Build Universal Release APK (Fat APK)
         run: |
           cd ${{ env.PROJECT_DIR }}
-          flutter build apk --release --build-number=${{ github.run_number }}
+          flutter build apk --release --build-name=1.0.${{ github.run_number }} --build-number=${{ github.run_number }}
 
       - name: 🔨 Build Split ABI APKs (Smaller file size for arm64)
         run: |
           cd ${{ env.PROJECT_DIR }}
-          flutter build apk --release --split-per-abi --build-number=${{ github.run_number }}
+          flutter build apk --release --split-per-abi --build-name=1.0.${{ github.run_number }} --build-number=${{ github.run_number }}
 
       - name: 📤 Upload Universal APK as Artifact
         uses: actions/upload-artifact@v4

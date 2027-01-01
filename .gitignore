@@ -34,3 +34,6 @@ migrate_working_dir/
 **/gradlew.bat
 **/local.properties
 **/GeneratedPluginRegistrant.java
+**/key.properties
+*.jks
+*.keystore
