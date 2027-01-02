@@ -355,6 +355,7 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
       },
       child: Scaffold(
         key: _scaffoldKey,
+        resizeToAvoidBottomInset: false,
         backgroundColor: darkModeState.isDarkModeActive
             ? AppTheme.darkBackground
             : const Color(0xFFEBEBEB),
@@ -543,6 +544,7 @@ class _PdfViewerScreenState extends ConsumerState<PdfViewerScreen>
                         if (_pdfController.isReady && page >= 1 && page <= _totalPages) {
                           _pdfController.goToPage(
                             pageNumber: page,
+                            anchor: PdfPageAnchor.top,
                             duration: animate ? const Duration(milliseconds: 200) : Duration.zero,
                           );
                         }

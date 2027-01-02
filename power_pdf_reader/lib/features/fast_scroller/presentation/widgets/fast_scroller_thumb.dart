@@ -88,8 +88,12 @@ class _FastScrollerThumbState extends State<FastScrollerThumb> {
                 });
                 return;
               }
+              final onJumpToPage = widget.onJumpToPage;
+              FocusManager.instance.primaryFocus?.unfocus();
               Navigator.pop(ctx);
-              widget.onJumpToPage(target, animate: true);
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                onJumpToPage(target, animate: false);
+              });
             }
 
             return BackdropFilter(
@@ -234,82 +238,92 @@ class _FastScrollerThumbState extends State<FastScrollerThumb> {
   Widget build(BuildContext context) {
     if (widget.totalPages <= 1) return const SizedBox.shrink();
 
-    final screenHeight = MediaQuery.of(context).size.height;
-    final topPadding = 100.0;
-    final bottomPadding = 120.0;
-    final availableTrackHeight = screenHeight - topPadding - bottomPadding;
-    final thumbTop = topPadding + (_thumbPositionRatio * availableTrackHeight).clamp(0.0, availableTrackHeight);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        const topPadding = 100.0;
+        const bottomPadding = 120.0;
+        final availableTrackHeight =
+            (constraints.maxHeight - topPadding - bottomPadding).clamp(1.0, double.infinity);
+        final thumbTop =
+            topPadding + (_thumbPositionRatio * availableTrackHeight).clamp(0.0, availableTrackHeight);
 
-    return Positioned(
-      right: 4,
-      top: thumbTop,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onVerticalDragStart: (_) {
-          _lastDraggedPage = widget.currentPage;
-          setState(() => _isDragging = true);
-        },
-        onVerticalDragUpdate: (details) {
-          setState(() {
-            final newTop = (thumbTop - topPadding + details.delta.dy).clamp(0.0, availableTrackHeight);
-            _thumbPositionRatio = newTop / availableTrackHeight;
-          });
-          final targetPage = (1 + (_thumbPositionRatio * (widget.totalPages - 1))).round();
-          if (targetPage != _lastDraggedPage) {
-            _lastDraggedPage = targetPage;
-            widget.onJumpToPage(targetPage, animate: false);
-          }
-        },
-        onVerticalDragEnd: (_) {
-          _lastDraggedPage = null;
-          setState(() => _isDragging = false);
-        },
-        onVerticalDragCancel: () {
-          _lastDraggedPage = null;
-          setState(() => _isDragging = false);
-        },
-        onTap: () => _openJumpDialog(context),
-        child: Padding(
-          padding: const EdgeInsets.only(left: 12, top: 10, bottom: 10),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              // مؤشر رقم الصفحة المنبثق أثناء السحب
-              if (_isDragging)
-                Container(
-                  margin: const EdgeInsets.only(right: 8),
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: Colors.amber,
-                    borderRadius: BorderRadius.circular(10),
-                    boxShadow: [
-                      BoxShadow(color: Colors.black.withOpacity(0.3), blurRadius: 8),
+        return Stack(
+          children: [
+            Positioned(
+              right: 4,
+              top: thumbTop,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onVerticalDragStart: (_) {
+                  _lastDraggedPage = widget.currentPage;
+                  setState(() => _isDragging = true);
+                },
+                onVerticalDragUpdate: (details) {
+                  setState(() {
+                    final newTop =
+                        (thumbTop - topPadding + details.delta.dy).clamp(0.0, availableTrackHeight);
+                    _thumbPositionRatio = newTop / availableTrackHeight;
+                  });
+                  final targetPage = (1 + (_thumbPositionRatio * (widget.totalPages - 1))).round();
+                  if (targetPage != _lastDraggedPage) {
+                    _lastDraggedPage = targetPage;
+                    widget.onJumpToPage(targetPage, animate: false);
+                  }
+                },
+                onVerticalDragEnd: (_) {
+                  _lastDraggedPage = null;
+                  setState(() => _isDragging = false);
+                },
+                onVerticalDragCancel: () {
+                  _lastDraggedPage = null;
+                  setState(() => _isDragging = false);
+                },
+                onTap: () => _openJumpDialog(context),
+                child: Padding(
+                  padding: const EdgeInsets.only(left: 12, top: 10, bottom: 10),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      // مؤشر رقم الصفحة المنبثق أثناء السحب
+                      if (_isDragging)
+                        Container(
+                          margin: const EdgeInsets.only(right: 8),
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: Colors.amber,
+                            borderRadius: BorderRadius.circular(10),
+                            boxShadow: [
+                              BoxShadow(color: Colors.black.withOpacity(0.3), blurRadius: 8),
+                            ],
+                          ),
+                          child: Text(
+                            'ص ${_lastDraggedPage ?? widget.currentPage}',
+                            style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 13),
+                          ),
+                        ),
+
+                      // المقبض الجانبي الأنيق
+                      Container(
+                        width: 24,
+                        height: 52,
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF393939).withOpacity(0.9),
+                          borderRadius: const BorderRadius.horizontal(left: Radius.circular(12)),
+                          border: Border.all(color: Colors.white.withOpacity(0.18)),
+                          boxShadow: [
+                            BoxShadow(color: Colors.black.withOpacity(0.35), blurRadius: 6),
+                          ],
+                        ),
+                        child: const Icon(Icons.unfold_more_rounded, size: 16, color: Colors.white70),
+                      ),
                     ],
                   ),
-                  child: Text(
-                    'ص ${_lastDraggedPage ?? widget.currentPage}',
-                    style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 13),
-                  ),
                 ),
-
-              // المقبض الجانبي الأنيق
-              Container(
-                width: 24,
-                height: 52,
-                decoration: BoxDecoration(
-                  color: const Color(0xFF393939).withOpacity(0.9),
-                  borderRadius: const BorderRadius.horizontal(left: Radius.circular(12)),
-                  border: Border.all(color: Colors.white.withOpacity(0.18)),
-                  boxShadow: [
-                    BoxShadow(color: Colors.black.withOpacity(0.35), blurRadius: 6),
-                  ],
-                ),
-                child: const Icon(Icons.unfold_more_rounded, size: 16, color: Colors.white70),
               ),
-            ],
-          ),
-        ),
-      ),
+            ),
+          ],
+        );
+      },
     );
   }
 }
