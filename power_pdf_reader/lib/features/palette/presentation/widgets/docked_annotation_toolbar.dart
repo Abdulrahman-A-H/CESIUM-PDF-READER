@@ -305,7 +305,10 @@ class DockedAnnotationToolbar extends ConsumerWidget {
 
               // 3.2. قلم الحبر السائل بحساسية الضغط (Fountain Pen)
               _ToolBadgeButton(
-                icon: Icons.history_edu_rounded,
+                iconBuilder: (color, size) => _FountainPenNibIcon(
+                  color: color,
+                  size: size,
+                ),
                 label: 'حبر',
                 badgeColor: state.fountainColor,
                 subLabel: state.fountainThickness.toStringAsFixed(1),
@@ -348,7 +351,10 @@ class DockedAnnotationToolbar extends ConsumerWidget {
 
               // 5. أداة الممحاة (Stroke / Pixel Erasing)
               _ToolBadgeButton(
-                icon: Icons.cleaning_services_rounded,
+                iconBuilder: (color, size) => _EraserIcon(
+                  color: color,
+                  size: size,
+                ),
                 label: 'ممحاة',
                 badgeColor: const Color(0xFFFF7043),
                 subLabel: state.eraserMode == EraserMode.stroke
@@ -463,7 +469,8 @@ class DockedAnnotationToolbar extends ConsumerWidget {
 }
 
 class _ToolBadgeButton extends StatelessWidget {
-  final IconData icon;
+  final IconData? icon;
+  final Widget Function(Color color, double size)? iconBuilder;
   final String label;
   final String subLabel;
   final Color badgeColor;
@@ -473,7 +480,8 @@ class _ToolBadgeButton extends StatelessWidget {
   final VoidCallback onTap;
 
   const _ToolBadgeButton({
-    required this.icon,
+    this.icon,
+    this.iconBuilder,
     required this.label,
     required this.subLabel,
     required this.badgeColor,
@@ -481,7 +489,7 @@ class _ToolBadgeButton extends StatelessWidget {
     required this.isPanelOpen,
     required this.isAtTop,
     required this.onTap,
-  });
+  }) : assert(icon != null || iconBuilder != null);
 
   @override
   Widget build(BuildContext context) {
@@ -492,6 +500,7 @@ class _ToolBadgeButton extends StatelessWidget {
         : (isPanelOpen
             ? Icons.keyboard_arrow_down_rounded
             : Icons.keyboard_arrow_up_rounded);
+    final iconColor = isSelected ? badgeColor : Colors.white70;
 
     return InkWell(
       onTap: onTap,
@@ -514,11 +523,13 @@ class _ToolBadgeButton extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(
-              icon,
-              size: 17,
-              color: isSelected ? badgeColor : Colors.white70,
-            ),
+            iconBuilder != null
+                ? iconBuilder!(iconColor, 17)
+                : Icon(
+                    icon,
+                    size: 17,
+                    color: iconColor,
+                  ),
             const SizedBox(width: 5),
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -599,8 +610,7 @@ class _EraserOptionsPanel extends StatelessWidget {
         children: [
           Row(
             children: [
-              const Icon(
-                Icons.cleaning_services_rounded,
+              const _EraserIcon(
                 size: 16,
                 color: _accentColor,
               ),
@@ -1545,7 +1555,7 @@ class _FountainPenOptionsPanel extends ConsumerWidget {
         children: [
           Row(
             children: [
-              const Icon(Icons.history_edu_rounded, size: 16, color: Colors.amber),
+              const _FountainPenNibIcon(size: 16, color: Colors.amber),
               const SizedBox(width: 6),
               const Text(
                 'إعدادات قلم الحبر',
@@ -2354,4 +2364,167 @@ class _StampPickerPanel extends ConsumerWidget {
       ),
     );
   }
+}
+
+/// أيقونة ممحاة احترافية واضحة (ممحاة مطاطية مائلة بجزء مملوء + خط مسح سفلي)
+class _EraserIcon extends StatelessWidget {
+  final Color color;
+  final double size;
+
+  const _EraserIcon({
+    required this.color,
+    this.size = 17,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: size,
+      height: size,
+      child: CustomPaint(
+        painter: _EraserIconPainter(color: color),
+      ),
+    );
+  }
+}
+
+class _EraserIconPainter extends CustomPainter {
+  final Color color;
+
+  const _EraserIconPainter({required this.color});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final s = size.width / 24.0;
+    canvas.save();
+    canvas.scale(s, s);
+
+    final strokePaint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.0
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    final fillPaint = Paint()
+      ..color = color
+      ..style = PaintingStyle.fill;
+
+    // خط المسح السفلي لتمييز الممحاة فوراً عن أي أداة أخرى
+    canvas.drawLine(
+      const Offset(7.2, 19.8),
+      const Offset(19.6, 19.8),
+      strokePaint,
+    );
+
+    // جسم الممحاة المائل بزاوية 45 درجة مع غلاف مملوء وطرف مطاطي مفرغ
+    canvas.translate(11.8, 11.2);
+    canvas.rotate(-math.pi / 4);
+
+    final body = RRect.fromRectAndRadius(
+      Rect.fromCenter(center: Offset.zero, width: 14.8, height: 8.6),
+      const Radius.circular(2.1),
+    );
+
+    canvas.save();
+    canvas.clipRRect(body);
+    canvas.drawRect(
+      const Rect.fromLTRB(-0.4, -5.0, 8.5, 5.0),
+      fillPaint,
+    );
+    canvas.restore();
+
+    canvas.drawRRect(body, strokePaint);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _EraserIconPainter oldDelegate) =>
+      oldDelegate.color != color;
+}
+
+/// أيقونة سن قلم حبر احترافي مبسّطة وواضحة للمقاسات الصغيرة (Fountain Pen Nib)
+class _FountainPenNibIcon extends StatelessWidget {
+  final Color color;
+  final double size;
+
+  const _FountainPenNibIcon({
+    required this.color,
+    this.size = 17,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: size,
+      height: size,
+      child: CustomPaint(
+        painter: _FountainPenNibPainter(color: color),
+      ),
+    );
+  }
+}
+
+class _FountainPenNibPainter extends CustomPainter {
+  final Color color;
+
+  const _FountainPenNibPainter({required this.color});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final s = size.width / 24.0;
+    canvas.save();
+    canvas.scale(s, s);
+
+    final strokePaint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.85
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    final fillPaint = Paint()
+      ..color = color
+      ..style = PaintingStyle.fill;
+
+    // جسم سن القلم (مقوس انسيابي، متماثل، بدون تفاصيل مزدحمة)
+    final nibPath = Path()
+      ..moveTo(12.0, 2.6)
+      ..lineTo(19.0, 10.9)
+      ..lineTo(16.4, 16.4)
+      ..lineTo(7.6, 16.4)
+      ..lineTo(5.0, 10.9)
+      ..close();
+
+    canvas.drawPath(nibPath, strokePaint);
+
+    // شق الحبر الرأسي من الرأس إلى فتحة التنفس
+    canvas.drawLine(
+      const Offset(12.0, 3.2),
+      const Offset(12.0, 10.8),
+      Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.6
+        ..strokeCap = StrokeCap.round,
+    );
+
+    // فتحة التنفس (Breather Hole)
+    canvas.drawCircle(const Offset(12.0, 11.8), 1.85, fillPaint);
+
+    // طوق القاعدة (Collar)
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        const Rect.fromLTRB(6.6, 18.2, 17.4, 21.4),
+        const Radius.circular(1.3),
+      ),
+      fillPaint,
+    );
+
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _FountainPenNibPainter oldDelegate) =>
+      oldDelegate.color != color;
 }
